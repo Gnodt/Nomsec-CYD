@@ -13,26 +13,31 @@ transmits, jams, or spams. Think of it as a cute, wearable BLE screening tool.
 > guarantee.
 
 ## Features
-- **The pet** — a bitmap pig or Frenchie that wanders the screen, bobs, and faces where it walks.
+- **The pets** — choose **Snort**, a pig named after the Snort intrusion-detection system, or **Sudo**, a French bulldog. Both wander the screen, bob, and face where they walk.
 - **Evolution** — 5 stages, from baby to elite, where it earns a crown, visor, and purple aura. Skimmers give 25 XP, trackers 10. Progress saves to NVS.
 - **Pet the pet** — tap it for hearts, a happy face, and a happiness boost.
 - **Hunt mode** — lock onto a detected device and walk it down with a hotter/colder signal gauge and an LED that ramps blue → green → red.
 - **Clean touch UI** — four tabs: Pet, Detections, Hunt, Settings.
+- **Apple Find My filter** — **Settings > Apple Find My** defaults to **Ignore**, so AirTags and other Apple Find My devices don't feed the pet or appear in Detections or Hunt. Switch to **Track** to hunt a suspected AirTag. The choice is saved across reboots; other trackers and skimmers are unaffected.
 
 ## Repo layout
-- `skimmer_muncher/` — the Arduino sketch (`skimmer_muncher.ino`, `tft_setup.h`, `pet_sprites.h`).
-- `firmware/` — ready-to-flash merged binaries for a browser flasher (flash at `0x0`), plus `FLASH_WEB.md`.
+- `skimmer_muncher/` — the Arduino sketch (`skimmer_muncher.ino`, `tft_setup.h`, `pet_sprites.h`, `brand_font.h`).
+- `firmware/` — merged binaries for a first installation (`0x0`), app-only binaries for updates (`0x10000`), and `FLASH_WEB.md`.
 - `assets/` — the source pig/Frenchie reference art.
 - `convert_pets.py` — regenerates `pet_sprites.h` from the art.
 
 ## Flashing (easiest: browser)
 1. In desktop Chrome/Edge, open the Adafruit WebSerial ESPTool or esptool-js.
-2. Connect to the CYD, flash `firmware/NOMSEC_ESP32-32E_ILI9341_merged.bin` at offset `0x0`.
-3. If the screen looks garbled, flash the `_ST7789_` file instead.
+2. Connect to the CYD and choose one file:
+   - **Update and keep progress:** flash `firmware/NOMSEC_ESP32-32E_ILI9341_app.bin` at offset **`0x10000`**. App-only binaries keep saved XP, evolution progress, and settings. Do not erase the flash. Requires an existing NOMSEC installation with the default partition layout.
+   - **First installation or clean start:** flash `firmware/NOMSEC_ESP32-32E_ILI9341_merged.bin` at offset **`0x0`**. This resets saved progress and settings.
+3. If the screen looks garbled, flash the corresponding `_ST7789_` file at the same offset.
+
+See [firmware/FLASH_WEB.md](firmware/FLASH_WEB.md) for details.
 
 ## Building from source
 Install Arduino ESP32 core 3.3.13 plus TFT_eSPI 2.5.43, XPT2046_Touchscreen 1.4, and
-NimBLE-Arduino 2.5.1. Board: **ESP32 Dev Module**, default partition. Keep `tft_setup.h`
-and `pet_sprites.h` next to the `.ino`. The display driver toggle lives in `tft_setup.h`.
+NimBLE-Arduino 2.5.1. Board: **ESP32 Dev Module**, default partition. Keep `tft_setup.h`,
+`pet_sprites.h`, and `brand_font.h` next to the `.ino`. The display driver toggle lives in `tft_setup.h`.
 
 See `skimmer_muncher/README.md` for full build and wiring notes.
