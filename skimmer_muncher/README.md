@@ -12,8 +12,9 @@ A Tamagotchi-style virtual pet for the 2.8-inch LCDWIKI ESP32-32E display (E32R2
 - `tft_setup.h`: the display-driver toggle and display pin configuration.
 - `pet_sprites.h`: RGB565 bitmap sprites for Snort (the pig) and Sudo (the French bulldog).
 - `brand_font.h`: antialiased Fredoka lettering for the NOMSEC title and tagline.
+- `extra_detection.h`: additional BLE and Wi-Fi detection signatures.
 
-Keep the firmware and all three header files together in a folder named `skimmer_muncher`. The folder retains its original name because Arduino requires the folder and the `.ino` file to have the same name.
+Keep the firmware and all four header files together in a folder named `skimmer_muncher`. The folder retains its original name because Arduino requires the folder and the `.ino` file to have the same name.
 
 ## Install the libraries
 
@@ -69,7 +70,7 @@ If you are using a different TFT_eSPI setup and want to configure the library it
 
 ## Flash with Arduino IDE
 
-1. Open `skimmer_muncher/skimmer_muncher.ino`. Confirm that the **tft_setup.h**, **pet_sprites.h**, and **brand_font.h** tabs appear.
+1. Open `skimmer_muncher/skimmer_muncher.ino`. Confirm that the **tft_setup.h**, **pet_sprites.h**, **brand_font.h**, and **extra_detection.h** tabs appear.
 2. Connect the CYD with a USB data cable.
 3. In **Tools**, select:
    - **Board:** ESP32 Dev Module
@@ -142,6 +143,41 @@ Tap the setting to change it to **Track** if you want to hunt a suspected AirTag
 
 Tile, Samsung SmartTag, Chipolo, Google Find My Device, and skimmer detection are unaffected by this setting. Google Find My is separate from Apple Find My.
 
+## More food and eating popups
+
+Every category below appears in **Detections**, and each entry can be selected for **Hunt** using its received signal strength. Raven means acoustic gunshot-detection sensors, primarily Flock's Raven, matching SquachWatch's category.
+
+| Category | XP | Detection | Reliability |
+| --- | ---: | --- | --- |
+| Skimmer | 25 | Existing BLE serial-module names; optional generic FFF0 hint | Serial modules are also used in harmless projects |
+| Tracker: Tile, Samsung Tag, Google Tag | 10 | Existing Tile, Samsung SmartTag, Google Find My, Chipolo, and Apple Find My signatures | Apple Find My remains ignored by default |
+| Flock | 15 | BLE names and accessory service, XUNTONG manufacturer data, Wi-Fi network names, Flock's MAC prefix | Newer cameras may not use Bluetooth; many Flock cameras use generic radio modules |
+| Axon | 12 | Axon BLE services, manufacturer ID, names, body-camera Wi-Fi names, and selected body-camera MAC prefixes | Cameras often use Wi-Fi only while pairing; other makes of body camera are included |
+| Meta | 12 | Ray-Ban Meta service and name; Meta, Luxottica, Snap, and Vuzix Bluetooth identifiers | A Meta manufacturer ID may also come from a Quest headset or another product |
+| Raven | 15 | Flock Raven BLE services 0x3100, 0x3200, 0x3300, 0x3400, and 0x3500; ShotSpotter MAC prefix | Rarely seen; Raven signatures have not been confirmed against physical hardware. Many acoustic sensors use cellular backhaul |
+| Drone | 15 | ASTM F3411 / OpenDroneID Remote ID over BLE, Wi-Fi beacons, and Wi-Fi NAN; DJI, Parrot, Skydio, and other drone MAC prefixes | The classic ESP32 cannot hear 5 GHz Wi-Fi or Bluetooth 5 Long Range. Manufacturer prefixes also cover controllers and other products |
+| Hacker | 20 | Flipper Zero BLE services and names, nyanBOX, wardriving tools, Pwnagotchi beacons, WiFi Pineapple, deauther access points, and explicit Marauder names | Names can be changed or spoofed. Generic ESP32 boards are not flagged, so an unnamed ESP32 Marauder will not be detected |
+
+When a device is detected or its 60-second cooldown has expired, it is added to Detections immediately. A rounded popup with an icon then appears on the Pet screen for 2.8 seconds while the pet walks toward the snack. After the popup closes, the pet eats and receives the XP. Up to five meals, including the current one, can be queued. Further detections remain in the list but are skipped as meals and give no XP. Detection continues while the queue is full, and clearing detections discards pending meals.
+
+These signatures are best-effort indications, not proof of a device's identity. To reduce false alarms, NOMSEC leaves out most of SquachWatch's low-confidence MAC prefixes belonging to shared radio modules, as well as bare ten-digit serial names.
+
+### Wi-Fi and memory
+
+BLE and Wi-Fi start before the main display sprite is allocated and share the ESP32 radio through its coexistence support. Wi-Fi hops across 2.4 GHz channels 1–11, listening only for management frames. It does not connect to a network or start an access point. While Wi-Fi is running, BLE listens for 50 ms of every 100 ms to leave radio time for Wi-Fi; with Wi-Fi off, BLE keeps its previous 80 ms window.
+
+With Wi-Fi enabled, the firmware uses a full 16-bit display sprite only if enough memory remains for both radios; otherwise it uses an 8-bit sprite (51,200 bytes instead of 102,400). If Wi-Fi cannot start, BLE continues on its own. If the display still cannot be allocated, Wi-Fi is stopped and the display allocation is retried.
+
+**Settings > Wi-Fi** saves whether Wi-Fi listening is enabled. Restart the board to apply a change; an asterisk on the button means a restart is needed. Turn Wi-Fi off to prioritize a 16-bit display and BLE-only listening. BLE detection remains available either way.
+
+### Startup diagnostics
+
+Open the serial monitor at **115200 baud**. Boot lines show each startup stage together with free heap and the largest free memory block, followed by the first displayed frame.
+
+## Credits and license
+
+The additional detection categories were inspired by [SquachWatch-CYD](https://github.com/skizzophrenic/SquachWatch-CYD), and selected detection signatures were adapted from that project. SquachWatch-CYD is licensed under **GPL-3.0**. NOMSEC v4 and later, as a combined work, are distributed under **GNU GPL version 3**. If you distribute this firmware, provide the corresponding source under the same license. The software is provided without warranty. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## Walking and wandering
 
 On the **Pet** view, both pets slowly stroll left and right, with a slight vertical drift, and pause for a few seconds before choosing another destination. Each step has a gentle bounce and a little squash-and-stretch. The sprite flips horizontally to face the direction of travel; no additional bitmap frames are stored.
@@ -150,7 +186,7 @@ The pet wanders while idle and walks a little more slowly when hungry. It stops 
 
 ## Evolution and XP
 
-Each catch gives **10 XP for a tracker** or **25 XP for a possible skimmer**. Repeated advertisements suppressed by the 60-second MAC cooldown do not give extra XP. Both skins share one progress counter, stored in NVS after every catch. It survives reboots, switching skins, and clearing detections. A normal Arduino upload preserves it as long as the flash is not erased; flashing a merged binary at 0x0 resets it.
+Each catch gives **25 XP for a skimmer**, **20 for hacker gear**, **15 for Flock, Raven, or a drone**, **12 for Axon or Meta**, and **10 for a tracker**, after the detection popup closes. Repeated advertisements suppressed by the 60-second MAC cooldown do not give extra XP. Both skins share one progress counter, stored in NVS after every catch. It survives reboots, switching skins, and clearing detections. A normal Arduino upload preserves it as long as the flash is not erased; flashing a merged binary at 0x0 resets it.
 
 | Level | Required XP | Stage | Appearance |
 | --- | --- | --- | --- |
@@ -192,7 +228,7 @@ Power the CYD from a USB power bank or the vehicle and let it listen for about 1
 - Ordinary Eddystone beacons using `0xFEAA` are ignored unless their frame type indicates Google Find My Device.
 - The generic `0xFFF0` service is used by many harmless Bluetooth gadgets. If you get too many "Possible" skimmer alerts, turn off **FFF0 hints** in Settings.
 - Some devices put their name only in a scan response. To request those names, set `ACTIVE_SCAN = true` and re-upload. This finds more named devices but **transmits Bluetooth scan requests**, so it is no longer strictly transmit-free.
-- This firmware listens to **Bluetooth Low Energy only**. Many original HC-05 and HC-06 modules use classic Bluetooth only, and some skimmers do not use Bluetooth at all.
+- This firmware listens to **Bluetooth Low Energy and 2.4 GHz Wi-Fi**. It does not listen to classic Bluetooth. Many original HC-05 and HC-06 modules use classic Bluetooth only, and some skimmers do not use Bluetooth at all.
 - Add MAC addresses in uppercase to `IGNORED_MACS` to ignore known devices with fixed addresses.
 - If touch points are offset, set `DEBUG_TOUCH = true`, open Serial Monitor at 115200, and adjust the touch calibration values.
 
@@ -202,7 +238,7 @@ NOMSEC is a hobby tool. Its detection signatures are best-effort and can produce
 
 ## Build verification
 
-The firmware was compiled successfully with arduino-cli for the ESP32 Dev Module using the library versions listed above, with both the ILI9341 and ST7789 display settings. The compiled firmware uses 741,570 bytes (ILI9341) or 741,514 bytes (ST7789) of the default 1,310,720-byte application partition, about 57%. Desktop simulations checked detection, duplicate suppression, navigation, saved pet selection, loss of the Hunt signal, XP persistence, evolution, and petting. The previous NOMSEC ILI9341 build was successfully flashed and run on a physical ESP32-32E board. The subsequent boot-fix build with the Apple Find My filter, pet names, and new title font also ran successfully on a physical ESP32-32E board. The replacement bandana artwork has been checked in the desktop simulation but has not yet been tested on the board.
+The firmware was compiled successfully with arduino-cli for the ESP32 Dev Module using the library versions listed above, with both the ILI9341 and ST7789 display settings. The compiled firmware uses 1,120,722 bytes (ILI9341) or 1,120,670 bytes (ST7789) of the default 1,310,720-byte application partition, about 85%. Desktop simulations checked detection, duplicate suppression, navigation, saved pet selection, loss of the Hunt signal, XP persistence, evolution, and petting. The previous NOMSEC ILI9341 build was successfully flashed and run on a physical ESP32-32E board. The subsequent boot-fix build with the Apple Find My filter, pet names, and new title font also ran successfully on a physical ESP32-32E board. The v3 build with the bandana artwork was confirmed working on a physical ESP32-32E ILI9341 board. The v4 build with additional food categories, Wi-Fi listening, and eating popups has been checked in the desktop simulation but has not yet been tested on the board.
 
 
 ## Browser flashing

@@ -71,6 +71,11 @@
 #include "tft_setup.h"
 #include "pet_sprites.h"
 #include "brand_font.h"
+#if defined(ESP_PLATFORM)
+#include <esp_wifi.h>
+#include <esp_event.h>
+#include <esp_system.h>
+#endif
 
 #ifndef SM_DISPLAY_CONFIG
 #error "Missing skimmer_muncher/tft_setup.h display configuration"
@@ -182,7 +187,10 @@ constexpr int BLE_QUEUE_LENGTH   = 32;
 // ---- Detection signatures ---------------------------------------------------
 // Best-effort signatures. Vendors can change advertisements at any time, and
 // none of these proves that a device is malicious. Add or remove rows freely.
-enum Kind : uint8_t { KIND_NONE = 0, KIND_SKIMMER = 1, KIND_TRACKER = 2 };
+enum Kind : uint8_t {
+  KIND_NONE = 0, KIND_SKIMMER = 1, KIND_TRACKER = 2,
+  KIND_FLOCK, KIND_AXON, KIND_META, KIND_RAVEN, KIND_DRONE, KIND_HACKER, KIND_COUNT
+};
 
 // Case-insensitive substring patterns (write them in UPPERCASE). A substring
 // match also covers names that start with the pattern.
@@ -206,7 +214,7 @@ struct NameSignature {
 const NameSignature TRACKER_NAME_PATTERNS[] = {
   {"AIRTAG",   "Apple AirTag"},
   {"TILE",     "Tile"},
-  {"SMARTTAG", "Samsung SmartTag"},
+  {"SMARTTAG", "Samsung Tag"},
   {"CHIPOLO",  "Chipolo"},
 };
 
@@ -222,12 +230,12 @@ const ServiceSignature TRACKER_SERVICES[] = {
   {0xFEED, ANY_FRAME, "Tile"},
   {0xFEEC, ANY_FRAME, "Tile"},
   {0xFD84, ANY_FRAME, "Tile"},
-  {0xFD5A, ANY_FRAME, "Samsung SmartTag"},    // SmartThings Find / Find My Mobile
+  {0xFD5A, ANY_FRAME, "Samsung Tag"},    // SmartThings Find / Find My Mobile
   {0xFE33, ANY_FRAME, "Chipolo"},
   {0xFE65, ANY_FRAME, "Chipolo"},
-  {0xFEAA, 0x40,      "Google Find My"},      // Eddystone FEAA + Find My Device
-  {0xFEAA, 0x41,      "Google Find My"},      // Unwanted-tracking protection mode
-  {0xFCF1, ANY_FRAME, "Google Find My"},
+  {0xFEAA, 0x40,      "Google Tag"},      // Eddystone FEAA + Find My Device
+  {0xFEAA, 0x41,      "Google Tag"},      // Unwanted-tracking protection mode
+  {0xFCF1, ANY_FRAME, "Google Tag"},
 };
 
 // Manufacturer-data signatures. Pattern is compared immediately after the
@@ -281,6 +289,7 @@ struct Detection {
   Kind kind;
   const char *label;
   bool weak;              // Generic hint, such as FFF0 only
+  bool wifi;
 };
 
 struct BleEvent {
@@ -337,6 +346,12 @@ struct PetSkin {
   float center, headTop, eyeL, eyeR, eyeY, cheekY;
 };
 
+struct FoodInfo {
+  const char *name;
+  const char *upper;
+  uint8_t xp;
+  uint16_t color;
+};
 struct PetRect {
   int x, y, w, h;
 };
@@ -416,6 +431,21 @@ bool ledEnabled = true;
 bool screenDim = false;
 volatile bool genericHints = ENABLE_GENERIC_FFF0;
 volatile bool trackAppleFindMy = false;  // Apple Find My devices are ignored by default.
+bool wifiEnabled = true;
+bool wifiPreferenceAtBoot = true;
+volatile bool wifiOk = false;
+uint8_t wifiChannel = 6;
+QueueHandle_t wifiQueue = nullptr;
+
+constexpr uint32_t FOOD_POPUP_MS = 2800;
+constexpr int FOOD_QUEUE_MAX = 5;        // Includes the popup currently showing
+BleEvent foodQueue[FOOD_QUEUE_MAX] = {};
+int foodCount = 0;
+bool foodShowing = false;
+uint32_t foodShownAt = 0;
+uint32_t foodDropped = 0;
+bool foodTargetRight = false;
+
 
 PetProgress progress = {1, 0, 0, 1, 0, {0, 0}};
 PetRect petBounds = {0, 0, 0, 0};
@@ -491,14 +521,36 @@ void copyText(char *dst, size_t n, const char *src) {
   dst[n - 1] = '\0';
 }
 
+const FoodInfo FOODS[KIND_COUNT] = {
+  {"Unknown", "UNKNOWN",  0, rgb565(190,197,220)},
+  {"Skimmer", "SKIMMER", 25, rgb565(255,125,125)},
+  {"Tracker", "TRACKER", 10, rgb565(  0,235,235)},
+  {"Flock",   "FLOCK",   15, rgb565(255,190, 70)},
+  {"Axon",    "AXON",    12, rgb565(120,170,255)},
+  {"Meta",    "META",    12, rgb565(190,150,255)},
+  {"Raven",   "RAVEN",   15, rgb565(255,150, 90)},
+  {"Drone",   "DRONE",   15, rgb565(120,230,140)},
+  {"Hacker",  "HACKER",  20, rgb565(255,120,210)},
+};
+
+const FoodInfo &foodInfo(const Detection &d) {
+  return FOODS[(unsigned)d.kind < (unsigned)KIND_COUNT ? (unsigned)d.kind : 0];
+}
+
 const char *kindName(const Detection &d) {
-  if (d.kind == KIND_SKIMMER) return d.weak ? "POSSIBLE" : "SKIMMER";
-  if (d.kind == KIND_TRACKER) return "TRACKER";
-  return "UNKNOWN";
+  if (d.kind == KIND_SKIMMER && d.weak) return "POSSIBLE";
+  return foodInfo(d).upper;
+}
+
+bool isNamedTag(const Detection &d) {
+  return d.kind == KIND_TRACKER && d.label &&
+         (strcmp(d.label,"Tile")==0 || strcmp(d.label,"Samsung Tag")==0 ||
+          strcmp(d.label,"Google Tag")==0);
 }
 
 const char *displayName(const Catch &c) {
-  return c.name[0] ? c.name : c.det.label;
+  if (isNamedTag(c.det)) return c.det.label;
+  return c.name[0] ? c.name : (c.det.label ? c.det.label : "Unknown");
 }
 
 // =============================================================================
@@ -531,7 +583,7 @@ void parseName(const uint8_t *p, size_t len, AdvScan &out) {
 }
 
 Detection makeDetection(Kind kind, const char *label, bool weak = false) {
-  Detection d = {kind, label, weak};
+  Detection d = {kind, label, weak, false};
   return d;
 }
 
@@ -679,6 +731,17 @@ Detection classify(const uint8_t *p, size_t len, AdvScan &adv) {
   return makeDetection(KIND_NONE, "");
 }
 
+#include "extra_detection.h"
+
+Detection classifyDevice(const uint8_t *p, size_t len, AdvScan &adv,
+                         const Mac &mac, bool publicAddress) {
+  Detection base = classify(p, len, adv);
+  bool generic = base.kind == KIND_SKIMMER && base.weak;
+  if (base.kind != KIND_NONE && !generic) return base;
+  Detection extra = classifyExtraBLE(p, len, adv, mac, publicAddress);
+  return extra.kind != KIND_NONE ? extra : base;
+}
+
 void recordNearby(const Mac &mac, uint32_t now) {
   int freeSlot = -1;
   int oldest = 0;
@@ -726,7 +789,11 @@ class ScanCallbacks : public NimBLEScanCallbacks {
 
     AdvScan adv;
     const std::vector<uint8_t> &payload = device->getPayload();
-    e.det = classify(payload.data(), payload.size(), adv);
+    bool publicAddress = false;
+#if defined(ESP_PLATFORM)
+    publicAddress = device->getAddressType() == BLE_ADDR_PUBLIC;
+#endif
+    e.det = classifyDevice(payload.data(), payload.size(), adv, e.mac, publicAddress);
     copyText(e.name, sizeof(e.name), adv.name);
 
     bool isTarget;
@@ -766,6 +833,133 @@ void maintainScan(uint32_t now) {
   if ((uint32_t)(now - lastAttempt) < SCAN_RETRY_MS) return;
   lastAttempt = now;
   bleOk = scanner->start(SCAN_DURATION_MS);
+}
+
+
+#if defined(ESP_PLATFORM)
+// Receive callback: parse in place and enqueue without blocking or allocating.
+void onWifiPacket(void *buf, wifi_promiscuous_pkt_type_t type) {
+  if (!buf || type != WIFI_PKT_MGMT || !wifiQueue || !wifiOk) return;
+  const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
+  if (pkt->rx_ctrl.rx_state != 0 || pkt->rx_ctrl.sig_len < 28) return;
+  BleEvent e = {};
+  char name[33];
+  size_t len = pkt->rx_ctrl.sig_len - 4;  // ESP32 includes the FCS.
+  e.det = classifyWifi(pkt->payload, len, name, sizeof(name));
+  if (len < 24) return;
+  memcpy(e.mac.b, pkt->payload + 10, 6);
+
+  portENTER_CRITICAL(&bleMux);
+  bool isTarget = huntActive && sameMac(huntTarget, e.mac);
+  portEXIT_CRITICAL(&bleMux);
+  if (e.det.kind == KIND_NONE && !isTarget) return;
+  e.det.wifi = true;
+
+  uint32_t now = millis();
+  struct WifiSeen { Mac mac; uint32_t at; Kind kind; bool used; };
+  static WifiSeen recent[16] = {};
+  static uint8_t next = 0;
+  int slot = -1;
+  for (int i = 0; i < 16; ++i)
+    if (recent[i].used && sameMac(recent[i].mac, e.mac)) { slot = i; break; }
+  if (slot >= 0 && recent[slot].kind == e.det.kind &&
+      (uint32_t)(now - recent[slot].at) < (isTarget ? 250U : 1500U)) return;
+  if (slot < 0) { slot = next; next = (next + 1) % 16; }
+  recent[slot] = {e.mac, now, e.det.kind, true};
+
+  e.rssi = pkt->rx_ctrl.rssi;
+  e.seenAt = now;
+  name[31] = '\0';
+  copyText(e.name, sizeof(e.name), name);
+  xQueueSend(wifiQueue, &e, 0);
+}
+
+void stopWifi() {
+  wifiOk = false;
+  esp_wifi_set_promiscuous(false);
+  esp_wifi_set_promiscuous_rx_cb(nullptr);
+  esp_wifi_stop();
+  esp_wifi_deinit();
+  if (scanner) scanner->setWindow(SCAN_WINDOW_MS);
+}
+#else
+void stopWifi() { wifiOk = false; }
+#endif
+
+void setupWifi() {
+#if defined(ESP_PLATFORM)
+  if (!wifiEnabled) {
+    Serial.println("[wifi] disabled in Settings; BLE only");
+    return;
+  }
+  // Leave enough memory even for an 8-bit display and radio traffic.
+  if (ESP.getFreeHeap() < 51200UL + 80000UL) {
+    Serial.println("[wifi] not enough memory; continuing with BLE only");
+    return;
+  }
+  if (!wifiQueue) wifiQueue = xQueueCreate(12, sizeof(BleEvent));
+  if (!wifiQueue) {
+    Serial.println("[wifi] queue allocation failed; continuing with BLE only");
+    return;
+  }
+
+  esp_err_t err = esp_event_loop_create_default();
+  if (err == ESP_ERR_INVALID_STATE) err = ESP_OK;
+  wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+  cfg.static_rx_buf_num = 2;
+  cfg.dynamic_rx_buf_num = 8;
+  cfg.static_tx_buf_num = 0;
+  cfg.dynamic_tx_buf_num = 4;
+  cfg.tx_buf_type = 1;
+  cfg.cache_tx_buf_num = 1;
+  cfg.ampdu_rx_enable = 0;
+  cfg.ampdu_tx_enable = 0;
+  cfg.amsdu_tx_enable = 0;
+  cfg.csi_enable = 0;
+  cfg.mgmt_sbuf_num = 6;
+  cfg.nvs_enable = 0;
+
+  bool initialized = false;
+  if (err == ESP_OK) {
+    err = esp_wifi_init(&cfg);
+    initialized = err == ESP_OK;
+  }
+  if (err == ESP_OK) err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+  if (err == ESP_OK) err = esp_wifi_set_mode(WIFI_MODE_STA); // Never connect or scan.
+  if (err == ESP_OK) err = esp_wifi_start();
+  wifi_promiscuous_filter_t filter = {};
+  filter.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT;
+  if (err == ESP_OK) err = esp_wifi_set_promiscuous_rx_cb(onWifiPacket);
+  if (err == ESP_OK) err = esp_wifi_set_promiscuous_filter(&filter);
+  if (err == ESP_OK) err = esp_wifi_set_promiscuous(true);
+  if (err == ESP_OK) err = esp_wifi_set_channel(wifiChannel, WIFI_SECOND_CHAN_NONE);
+
+  if (err != ESP_OK) {
+    Serial.printf("[wifi] unavailable (%d); continuing with BLE only\n", (int)err);
+    if (initialized) stopWifi();
+    return;
+  }
+  wifiOk = true;
+  // Give Wi-Fi and Bluetooth balanced airtime under ESP32 coexistence.
+  if (scanner) scanner->setWindow(50);
+  Serial.println("[wifi] passive 2.4 GHz management-frame listener started");
+#endif
+}
+
+void updateWifi(uint32_t now) {
+#if defined(ESP_PLATFORM)
+  static uint32_t lastHop = 0;
+  if (!wifiOk || (uint32_t)(now - lastHop) < 450) return;
+  lastHop = now;
+  static const uint8_t channels[] = {6, 1, 2, 3, 6, 4, 5, 7, 6, 8, 9, 10, 11};
+  static uint8_t index = 0;
+  index = (index + 1) % ARRAY_LEN(channels);
+  uint8_t channel = channels[index];
+  if (esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE) == ESP_OK)
+    wifiChannel = channel;
+#else
+  (void)now;
+#endif
 }
 
 bool isIgnored(const Mac &mac) {
@@ -869,10 +1063,6 @@ void addCatch(const BleEvent &e, uint32_t now) {
   c.distance = estimateDistance(e.rssi);
   c.time = now;
 
-  belly[bellyHead] = c;
-  bellyHead = (bellyHead + 1) % MAX_BELLY_LOG;
-  if (bellyCount < MAX_BELLY_LOG) ++bellyCount;
-
   ++score;
   awardCatchXP(c);
   fullness += FEED_AMOUNT;
@@ -882,8 +1072,98 @@ void addCatch(const BleEvent &e, uint32_t now) {
 
   char mac[18];
   macToString(c.mac, mac, sizeof(mac));
-  Serial.printf("[catch] %s | %s (%s) | %s | %d dBm | %.1f m\n",
+  Serial.printf("[ate] %s | %s (%s) | %s | %d dBm | %.1f m\n",
                 kindName(c.det), displayName(c), c.det.label, mac, c.rssi, c.distance);
+}
+
+
+void removeFood(int index) {
+  if (index < 0 || index >= foodCount) return;
+  for (int i = index + 1; i < foodCount; ++i) foodQueue[i - 1] = foodQueue[i];
+  --foodCount;
+  memset(&foodQueue[foodCount], 0, sizeof(foodQueue[foodCount]));
+  if (index == 0) {
+    foodShowing = false;
+    wanderWalking = false;
+    wanderPause = 1200.0f;
+  }
+  forceRedraw = true;
+}
+
+void discoverCatch(const BleEvent &e, uint32_t now) {
+  if (ignoredDetection(e.det)) return;
+  Catch c = {};
+  c.used = true;
+  c.mac = e.mac;
+  c.det = e.det;
+  copyText(c.name, sizeof(c.name), e.name);
+  c.rssi = e.rssi;
+  c.distance = estimateDistance(e.rssi);
+  c.time = now;
+
+  belly[bellyHead] = c;
+  bellyHead = (bellyHead + 1) % MAX_BELLY_LOG;
+  if (bellyCount < MAX_BELLY_LOG) ++bellyCount;
+
+  char mac[18];
+  macToString(c.mac, mac, sizeof(mac));
+  Serial.printf("[catch] %s | %s (%s) | %s | %d dBm | %s\n",
+                kindName(c.det), displayName(c), c.det.label, mac, c.rssi,
+                c.det.wifi ? "Wi-Fi" : "BLE");
+
+  for (int i = 0; i < foodCount; ++i) {
+    if (sameMac(foodQueue[i].mac, e.mac)) {
+      foodQueue[i] = e;
+      forceRedraw = true;
+      return;
+    }
+  }
+  if (foodCount >= FOOD_QUEUE_MAX) {
+    ++foodDropped;
+    Serial.printf("[popup] queue full; skipped meal (%lu skipped)\n",
+                  (unsigned long)foodDropped);
+    return;
+  }
+  foodQueue[foodCount++] = e;
+}
+
+Catch foodCatch(const BleEvent &e) {
+  Catch c = {};
+  c.used = true;
+  c.mac = e.mac;
+  c.det = e.det;
+  copyText(c.name, sizeof(c.name), e.name);
+  c.rssi = e.rssi;
+  c.distance = estimateDistance(e.rssi);
+  c.time = e.seenAt;
+  return c;
+}
+
+void updateFood(uint32_t now) {
+  while (foodCount > 0 && ignoredDetection(foodQueue[0].det)) removeFood(0);
+  if (foodCount == 0) return;
+
+  if (!foodShowing) {
+    if (mood == MOOD_EATING || mood == MOOD_ALERT) return;
+    foodShowing = true;
+    foodShownAt = now;
+    // Approach from the side; if already near an edge, move toward the other one.
+    foodTargetRight = wanderPos < 0.0f;
+    wanderWalking = false;
+    wanderPause = 1200.0f;
+    mood = MOOD_IDLE;
+    moodSince = now;
+    forceRedraw = true;
+    return;
+  }
+
+  if ((uint32_t)(now - foodShownAt) >= FOOD_POPUP_MS) {
+    BleEvent meal = foodQueue[0];
+    removeFood(0);
+    meal.seenAt = now;
+    addCatch(meal, now);
+    forceRedraw = true;
+  }
 }
 
 void updateHuntSignal(const BleEvent &e) {
@@ -952,15 +1232,22 @@ void processEvent(const BleEvent &e) {
   if (e.rssi < 0 && e.rssi > -127) k->rssi = e.rssi;
   if (e.name[0]) copyText(k->name, sizeof(k->name), e.name);
 
-  // Don't downgrade a specific identification to a generic FFF0 hint.
-  if (!(k->det.kind != KIND_NONE && e.det.weak)) k->det = e.det;
+  // Don't downgrade a specific identification to a generic or weaker hint.
+  if (!(k->det.kind != KIND_NONE && e.det.weak && !k->det.weak)) k->det = e.det;
 
   if (eat) {
     BleEvent meal = e;
     meal.det = k->det;
     copyText(meal.name, sizeof(meal.name), k->name);
     k->eatenAt = now;
-    addCatch(meal, now);
+    discoverCatch(meal, now);
+  } else {
+    // Fill in a name received in a later advertisement while the popup waits.
+    for (int i = 0; i < foodCount; ++i)
+      if (sameMac(foodQueue[i].mac, e.mac)) {
+        foodQueue[i].det = k->det;
+        copyText(foodQueue[i].name, sizeof(foodQueue[i].name), k->name);
+      }
   }
 }
 
@@ -1160,7 +1447,7 @@ void saveProgress() {
 }
 
 void awardCatchXP(const Catch &c) {
-  uint32_t gain = c.det.kind == KIND_SKIMMER ? XP_PER_SKIMMER : XP_PER_TRACKER;
+  uint32_t gain = foodInfo(c.det).xp;
   uint8_t oldStage = progress.stage;
   progress.xp = (UINT32_MAX - progress.xp < gain) ? UINT32_MAX : progress.xp + gain;
   if (progress.catches < UINT32_MAX) ++progress.catches;
@@ -1182,7 +1469,7 @@ void updateInteractions(uint32_t now) {
     evolutionActive = false;
 
   // Let the red skimmer security alert appear before starting the celebration.
-  if (evolutionPending && mood != MOOD_ALERT) {
+  if (evolutionPending && mood != MOOD_ALERT && !foodShowing) {
     evolutionPending = false;
     evolutionActive = true;
     evolutionSince = now;
@@ -1250,6 +1537,27 @@ void updateWander(uint32_t now) {
   wanderLast = now;
   if (elapsed > 100) elapsed = 100;  // Avoid jumps after a busy loop.
   float dt = (float)elapsed;
+
+  if (foodShowing && foodCount > 0) {
+    float range = wanderRange();
+    float target = foodTargetRight ? 0.55f : -0.55f;
+    float difference = (target - wanderPos) * range;
+    bool walking = range > 0.0f && fabsf(difference) > 1.0f &&
+                   view == VIEW_PET && !pettingActive && !wanderTouchHeld;
+    if (walking) {
+      float step = fminf(fabsf(difference), 24.0f * dt / 1000.0f);
+      petMirrored = difference > 0.0f;
+      wanderPos += (difference > 0.0f ? step : -step) / range;
+      wanderPos = clampf(wanderPos, -1.0f, 1.0f);
+      walkPhase += dt / WALK_STEP_MS;
+      if (walkPhase >= 2.0f) walkPhase -= 2.0f;
+    }
+    wanderWalking = false;
+    wanderPause = 1200.0f;
+    walkAmount += ((walking ? 1.0f : 0.0f) - walkAmount) * clampf(dt / 140.0f, 0.0f, 1.0f);
+    wanderCenterX = petCenterX();
+    return;
+  }
 
   bool canWalk = view == VIEW_PET &&
                  (mood == MOOD_IDLE || mood == MOOD_HUNGRY) &&
@@ -1627,6 +1935,7 @@ void loadSkin() {
     genericHints = prefs.getUChar("fff0", ENABLE_GENERIC_FFF0 ? 1 : 0) != 0;
     screenDim = prefs.getUChar("dim", 0) != 0;
     trackAppleFindMy = prefs.getUChar("apple", 0) == 1;
+    wifiEnabled = prefs.getUChar("wifi", 1) != 0;
     loadProgress();
   }
 }
@@ -1942,6 +2251,9 @@ int logPages() {
   return logViewCount > 0 ? (logViewCount + LOG_ROWS - 1) / LOG_ROWS : 1;
 }
 
+void drawFoodIcon(const Detection &d, int x, int y);
+void bootLog(const char *stage);
+
 void renderLog(uint32_t now) {
   canvas.fillSprite(C_BG);
   if (logViewCount == 0) {
@@ -1963,24 +2275,32 @@ void renderLog(uint32_t now) {
     KnownDevice *k = findKnown(c.mac);
     bool present = k && (uint32_t)(now - k->seenAt) < NEARBY_TIMEOUT_MS;
     int rssi = present ? k->rssi : c.rssi;
-    const char *name = (k && k->name[0]) ? k->name : displayName(c);
+    const char *name = isNamedTag(c.det) ? c.det.label :
+                       ((k && k->name[0]) ? k->name : displayName(c));
 
     canvas.fillRoundRect(3, y, 314, LOG_ROW_H - 2, 5, C_PANEL);
-    uint16_t color = c.det.kind == KIND_SKIMMER ? rgb565(255, 125, 125) : TFT_CYAN;
+    uint16_t color = foodInfo(c.det).color;
     canvas.fillRoundRect(3, y, 5, LOG_ROW_H - 2, 2, color);
+    drawFoodIcon(c.det, 23, y + 18);
 
     char title[72], mac[18], dist[16], line[80];
-    const char *prefix = c.det.kind == KIND_SKIMMER ? (c.det.weak ? "Possible" : "Skimmer") : "Tracker";
-    snprintf(title, sizeof(title), "%s: %s", prefix, name);
-    text(canvas, title, 12, y + 2, 2, color, TL_DATUM, 244);
+    const char *prefix = foodInfo(c.det).name;
+    if (c.det.kind == KIND_SKIMMER && c.det.weak) prefix = "Possible";
+    if (strcmp(prefix, name) == 0 || strncasecmp(name, prefix, strlen(prefix)) == 0)
+      copyText(title, sizeof(title), name);
+    else
+      snprintf(title, sizeof(title), "%s: %s", prefix, name);
+    text(canvas, title, 39, y + 2, 2, color, TL_DATUM, 220);
     text(canvas, "Hunt >", 310, y + 2, 2, TFT_YELLOW, TR_DATUM);
 
     macToString(c.mac, mac, sizeof(mac));
     formatDistance(estimateDistance(rssi), dist, sizeof(dist));
-    text(canvas, mac, 12, y + 20, 2, TFT_WHITE, TL_DATUM);
+    text(canvas, mac, 39, y + 20, 2, TFT_WHITE, TL_DATUM);
 
-    snprintf(line, sizeof(line), "%d dBm  %s", rssi, dist);
-    text(canvas, line, 294, y + 20, 2, present ? TFT_WHITE : C_MUTED, TR_DATUM, 145);
+    snprintf(line, sizeof(line), "%d dBm %s", rssi, dist);
+    if (canvas.textWidth(line, 2) > 108) copyText(line, sizeof(line), "");
+    if (!line[0]) snprintf(line, sizeof(line), "%d dBm", rssi);
+    text(canvas, line, 294, y + 20, 2, present ? TFT_WHITE : C_MUTED, TR_DATUM, 108);
     canvas.fillCircle(306, y + 28, 4, present ? TFT_GREEN : rgb565(90, 95, 115));
   }
 
@@ -1995,6 +2315,110 @@ void renderLog(uint32_t now) {
     snprintf(p, sizeof(p), "%d / %d", logPage + 1, pages);
     text(canvas, p, 160, py + 19, 2, TFT_WHITE, MC_DATUM);
   }
+}
+
+
+// Small vector icons, drawn into the shared off-screen canvas.
+void drawFoodIcon(const Detection &d, int x, int y) {
+  uint16_t c = foodInfo(d).color;
+  canvas.fillRoundRect(x - 11, y - 11, 22, 22, 5, C_BG);
+  switch (d.kind) {
+    case KIND_FLOCK:
+      canvas.fillRoundRect(x - 8, y - 5, 13, 10, 2, c);
+      canvas.fillCircle(x - 2, y, 3, C_BG);
+      canvas.fillTriangle(x + 4, y, x + 9, y - 5, x + 9, y + 5, c);
+      break;
+    case KIND_AXON:
+      canvas.fillRoundRect(x - 6, y - 8, 12, 16, 2, c);
+      canvas.fillCircle(x, y - 1, 4, C_BG);
+      canvas.fillCircle(x, y - 1, 2, c);
+      break;
+    case KIND_META:
+      canvas.drawRoundRect(x - 9, y - 4, 8, 8, 2, c);
+      canvas.drawRoundRect(x + 2, y - 4, 8, 8, 2, c);
+      canvas.drawFastHLine(x - 2, y - 2, 5, c);
+      break;
+    case KIND_RAVEN:
+      canvas.fillCircle(x, y, 2, c);
+      canvas.drawLine(x - 5, y - 5, x - 5, y + 5, c);
+      canvas.drawLine(x + 5, y - 5, x + 5, y + 5, c);
+      canvas.drawLine(x - 9, y - 8, x - 9, y + 8, c);
+      canvas.drawLine(x + 9, y - 8, x + 9, y + 8, c);
+      break;
+    case KIND_DRONE:
+      canvas.drawLine(x - 6, y - 5, x + 6, y + 5, c);
+      canvas.drawLine(x - 6, y + 5, x + 6, y - 5, c);
+      canvas.fillCircle(x, y, 3, c);
+      canvas.drawFastHLine(x - 10, y - 6, 8, c);
+      canvas.drawFastHLine(x + 3, y - 6, 8, c);
+      canvas.drawFastHLine(x - 10, y + 6, 8, c);
+      canvas.drawFastHLine(x + 3, y + 6, 8, c);
+      break;
+    case KIND_HACKER:
+      canvas.drawRoundRect(x - 9, y - 7, 19, 14, 2, c);
+      canvas.drawLine(x - 5, y - 3, x - 2, y, c);
+      canvas.drawLine(x - 2, y, x - 5, y + 3, c);
+      canvas.drawFastHLine(x + 1, y + 3, 5, c);
+      break;
+    case KIND_SKIMMER:
+      canvas.fillRoundRect(x - 9, y - 6, 18, 12, 2, c);
+      canvas.fillRect(x - 9, y - 3, 18, 3, C_BG);
+      canvas.fillRect(x - 5, y + 2, 5, 2, C_BG);
+      break;
+    case KIND_TRACKER:
+      canvas.fillCircle(x, y - 2, 6, c);
+      canvas.fillTriangle(x - 5, y + 1, x + 5, y + 1, x, y + 9, c);
+      canvas.fillCircle(x, y - 2, 2, C_BG);
+      break;
+    default:
+      break;
+  }
+}
+
+void drawFoodPopup(uint32_t now) {
+  if (!foodShowing || foodCount == 0) return;
+  Catch c = foodCatch(foodQueue[0]);
+  const FoodInfo &info = foodInfo(c.det);
+
+  // A small snack beside the pet shows where it is heading.
+  int snackX = foodTargetRight ? 181 : 13;
+  int snackY = 111 + (int)lroundf(sinf(now / 180.0f) * 2.0f);
+  // Keep the snack at the edge so it does not cover the pet's face.
+  canvas.fillCircle(snackX, snackY, 5, info.color);
+  canvas.drawCircle(snackX, snackY, 7, C_PANEL);
+
+  const int x = 4, y = 2, w = 312, h = 39;
+  canvas.fillRoundRect(x + 1, y + 2, w, h, 8, C_DARK);
+  canvas.fillRoundRect(x, y, w, h, 8, C_PANEL);
+  canvas.drawRoundRect(x, y, w, h, 8, info.color);
+  drawFoodIcon(c.det, x + 19, y + 19);
+
+  char title[64], detail[80];
+  const char *label = c.det.label ? c.det.label : info.name;
+  if (c.det.kind == KIND_FLOCK && !c.det.weak) copyText(title, sizeof(title), "FLOCK CAMERA");
+  else copyText(title, sizeof(title), label);
+  text(canvas, title, x + 36, y + 2, 2, info.color, TL_DATUM, 218);
+
+  char xp[16];
+  snprintf(xp, sizeof(xp), "+%u XP", (unsigned)info.xp);
+  text(canvas, xp, x + w - 8, y + 2, 2, TFT_YELLOW, TR_DATUM);
+
+  const char *category = isNamedTag(c.det) ? "Tracker" : info.name;
+  if (c.name[0] && strcmp(c.name, label) != 0 && strcmp(c.name, title) != 0)
+    snprintf(detail, sizeof(detail), "%s  |  %s%s", category, c.det.weak ? "possible  |  " : "", c.name);
+  else
+    snprintf(detail, sizeof(detail), "%s  |  %s%s", category, c.det.wifi ? "Wi-Fi" : "Bluetooth",
+             c.det.weak ? "  |  possible" : "");
+  if (foodCount > 1) {
+    size_t used = strlen(detail);
+    snprintf(detail + used, sizeof(detail) - used, "  |  +%d", foodCount - 1);
+  }
+  text(canvas, detail, x + 36, y + 18, 2, TFT_WHITE, TL_DATUM, w - 46);
+
+  uint32_t elapsed = now - foodShownAt;
+  if (elapsed > FOOD_POPUP_MS) elapsed = FOOD_POPUP_MS;
+  int remaining = (int)((w - 48) * (FOOD_POPUP_MS - elapsed) / FOOD_POPUP_MS);
+  if (remaining > 0) canvas.fillRect(x + 36, y + 35, remaining, 2, info.color);
 }
 
 void renderHunt(uint32_t now) {
@@ -2016,9 +2440,9 @@ void renderHunt(uint32_t now) {
 
   char mac[18], buf[64];
   macToString(hunt.target.mac, mac, sizeof(mac));
-  text(canvas, displayName(hunt.target), 7, 2, 2,
-       hunt.target.det.kind == KIND_SKIMMER ? rgb565(255, 125, 125) : TFT_CYAN,
-       TL_DATUM, 183);
+  drawFoodIcon(hunt.target.det, 16, 11);
+  text(canvas, displayName(hunt.target), 31, 2, 2, foodInfo(hunt.target.det).color,
+       TL_DATUM, 145);
   text(canvas, mac, 313, 2, 2, TFT_WHITE, TR_DATUM);
 
   bool live = hunt.haveSignal && !hunt.lost;
@@ -2118,9 +2542,15 @@ void renderSettings() {
   uiButton(5, 82, 152, 36, screenDim ? "Screen: Dim" : "Screen: Bright");
   uiButton(163, 82, 152, 36, "Clear detections");
 
-  uiButton(5, 122, 310, 36,
+  uiButton(5, 122, 194, 36,
            trackAppleFindMy ? "Apple Find My: Track" : "Apple Find My: Ignore",
            trackAppleFindMy);
+  const char *wifiCaption = wifiEnabled != wifiOk && wifiEnabled == false ? "Wi-Fi: Off*" :
+                            wifiEnabled && !wifiOk ? "Wi-Fi: N/A" :
+                            wifiEnabled ? "Wi-Fi: On" : "Wi-Fi: Off";
+  if (wifiEnabled != wifiPreferenceAtBoot)
+    wifiCaption = wifiEnabled ? "Wi-Fi: On*" : "Wi-Fi: Off*";
+  uiButton(203, 122, 112, 36, wifiCaption, false);
 }
 
 void render(uint32_t now) {
@@ -2139,10 +2569,12 @@ void render(uint32_t now) {
   else if (view == VIEW_HUNT) renderHunt(now);
   else renderSettings();
 
+  if (view == VIEW_PET) drawFoodPopup(now);
+
   if (evolutionActive) {
     char banner[40];
     snprintf(banner, sizeof(banner), "EVOLVED! Lv.%u", (unsigned)progress.level);
-    if (view == VIEW_PET) {
+    if (view == VIEW_PET && !foodShowing) {
       canvas.fillRoundRect(5, 4, 184, 29, 6, rgb565(91, 45, 151));
       canvas.drawRoundRect(5, 4, 184, 29, 6, TFT_YELLOW);
       text(canvas, banner, 97, 18, 2, TFT_WHITE, MC_DATUM, 176);
@@ -2153,7 +2585,13 @@ void render(uint32_t now) {
     }
   }
 
+  static bool firstFrame = true;
+  if (firstFrame) bootLog("first frame composed; sending to display");
   canvas.pushSprite(0, CONTENT_Y);
+  if (firstFrame) {
+    firstFrame = false;
+    bootLog("first frame complete");
+  }
   forceRedraw = false;
 }
 
@@ -2240,6 +2678,8 @@ void setAppleTracking(bool track) {
       if (known[i].used && isAppleFindMy(known[i].det))
         memset(&known[i], 0, sizeof(known[i]));
     }
+    for (int i = foodCount - 1; i >= 0; --i)
+      if (isAppleFindMy(foodQueue[i].det)) removeFood(i);
     if (isAppleFindMy(lastCatch.det)) memset(&lastCatch, 0, sizeof(lastCatch));
     if (isAppleFindMy(lastHuntTarget.det)) memset(&lastHuntTarget, 0, sizeof(lastHuntTarget));
     if (isAppleFindMy(hunt.target.det)) {
@@ -2268,6 +2708,9 @@ void selectHunt(const Catch &c) {
 
 void clearDetections() {
   stopHunt();
+  foodCount = 0;
+  foodShowing = false;
+  memset(foodQueue, 0, sizeof(foodQueue));
   memset(belly, 0, sizeof(belly));
   memset(known, 0, sizeof(known));
   memset(logView, 0, sizeof(logView));
@@ -2427,7 +2870,12 @@ void handleTap(int x, int y) {
         confirmClear = true;
       }
     } else if (cy < CONTENT_H) {
-      setAppleTracking(!trackAppleFindMy);
+      if (x < 201) setAppleTracking(!trackAppleFindMy);
+      else {
+        wifiEnabled = !wifiEnabled;
+        saveSetting("wifi", wifiEnabled ? 1 : 0);
+        Serial.printf("[wifi] %s after restart\n", wifiEnabled ? "enable" : "disable");
+      }
     }
     forceRedraw = true;
   }
@@ -2487,9 +2935,21 @@ void pollTouch(uint32_t now) {
 // =============================================================================
 // 9. SETUP AND MAIN LOOP
 // =============================================================================
+void bootLog(const char *stage) {
+  Serial.printf("[boot %lu ms] %s | free heap %u | largest block %u\n",
+                (unsigned long)millis(), stage, (unsigned)ESP.getFreeHeap(),
+                (unsigned)ESP.getMaxAllocHeap());
+  Serial.flush();
+}
+
 void setup() {
   Serial.begin(115200);
+  bootLog("NOMSEC v4: setup started");
+#if defined(ESP_PLATFORM)
+  Serial.printf("[boot] reset reason: %d\n", (int)esp_reset_reason());
+#endif
   delay(100);
+  bootLog("configuring audio and LEDs");
 
   // This firmware does not use audio; keep the speaker amplifier disabled.
   pinMode(PIN_AUDIO_ENABLE, OUTPUT);
@@ -2505,8 +2965,11 @@ void setup() {
   setupLED();
   setLED(0, 0, 0);
 
+  bootLog("loading saved settings");
   loadSkin();
+  wifiPreferenceAtBoot = wifiEnabled;
 
+  bootLog("initializing display");
   tft.init();
   tft.setRotation(SCREEN_ROTATION);
 #if DISPLAY_FLIP_INVERSION
@@ -2518,26 +2981,45 @@ void setup() {
 #endif
   pinMode(PIN_BACKLIGHT, OUTPUT);
   digitalWrite(PIN_BACKLIGHT, HIGH);  // Turn the backlight fully on before drawing.
+  bootLog("backlight on; drawing splash");
   tft.fillScreen(C_BG);
   drawBootSplash();
 
+  bootLog("initializing touchscreen");
   touchSPI.begin(PIN_TOUCH_SCK, PIN_TOUCH_MISO, PIN_TOUCH_MOSI, PIN_TOUCH_CS);
   touch.begin(touchSPI);
   touch.setRotation(TOUCH_ROTATION);
 
   // Start Bluetooth first so the sprite allocation leaves room for the radio.
+  bootLog("initializing Bluetooth");
   setupBLE();
+  bootLog("initializing passive Wi-Fi listener");
+  setupWifi();
 
-  // One shared off-screen sprite makes all views flicker-free.
-  canvas.setColorDepth(16);
+  bootLog("allocating display canvas");
+  // Both radios start before the large display allocation.
+  size_t reserve = wifiOk ? 65536 : 32768;
+  uint8_t depth = 16;
   void *buffer = nullptr;
-  const size_t needed = (size_t)SCREEN_W * CONTENT_H * 2;
-  if (ESP.getMaxAllocHeap() >= needed + 32768)
-    buffer = canvas.createSprite(SCREEN_W, CONTENT_H);
-  if (!buffer) {
-    // 8-bit fallback uses half the RAM.
-    canvas.setColorDepth(8);
-    buffer = canvas.createSprite(SCREEN_W, CONTENT_H);
+  for (int attempt = 0; attempt < 2 && !buffer; ++attempt) {
+    const size_t needed = (size_t)SCREEN_W * CONTENT_H * 2;
+    canvas.setColorDepth(16);
+    depth = 16;
+    if (ESP.getMaxAllocHeap() >= needed + reserve &&
+        ESP.getFreeHeap() >= needed + reserve)
+      buffer = canvas.createSprite(SCREEN_W, CONTENT_H);
+    if (!buffer) {
+      canvas.setColorDepth(8);
+      depth = 8;
+      buffer = canvas.createSprite(SCREEN_W, CONTENT_H);
+    }
+    if (!buffer && attempt == 0 && wifiOk) {
+      bootLog("display allocation failed; stopping Wi-Fi and retrying");
+      stopWifi();
+      reserve = 32768;
+      continue;
+    }
+    break;
   }
   if (!buffer) {
     Serial.println("Not enough memory for the display sprite.");
@@ -2551,6 +3033,9 @@ void setup() {
   lastHungerTick = now;
   lastHappinessTick = now;
   moodSince = now;
+  bootLog("display canvas allocated; applying display settings");
+  Serial.printf("[boot] canvas: %u-bit | BLE: %s | Wi-Fi: %s\n",
+                (unsigned)depth, bleOk ? "on" : "off", wifiOk ? "on" : "off");
   applyBacklight();  // Apply the saved dimming preference after startup.
   tft.fillScreen(C_BG);
   forceRedraw = true;
@@ -2561,6 +3046,11 @@ void setup() {
 }
 
 void loop() {
+  static bool firstLoop = true;
+  if (firstLoop) {
+    firstLoop = false;
+    bootLog("entering main loop");
+  }
   BleEvent e;
   // Bound the work per loop so animation and touch remain responsive.
   if (bleQueue) {
@@ -2570,12 +3060,21 @@ void loop() {
     }
   }
 
+  if (wifiQueue) {
+    for (int i = 0; i < 12; ++i) {
+      if (xQueueReceive(wifiQueue, &e, 0) != pdTRUE) break;
+      processEvent(e);
+    }
+  }
+
   uint32_t now = millis();
   maintainScan(now);
+  updateWifi(now);
   pollTouch(now);
   // Touch reactions record millis(); use a fresh time so their timers never underflow.
   now = millis();
   updatePet(now);
+  updateFood(now);
   updateInteractions(now);
   updateWander(now);
   updateHunt(now);
