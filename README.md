@@ -12,6 +12,13 @@ transmits, jams, or spams. Think of it as a cute, wearable BLE screening tool.
 > not advertise over BLE and won't appear. Treat NOMSEC as a fun screening aid, not a
 > guarantee.
 
+
+<p align="center">
+  <img src="docs/snort.png" alt="Snort the pig on the NOMSEC Pet screen" width="45%">
+  &nbsp;
+  <img src="docs/sudo.png" alt="Sudo the French bulldog on the NOMSEC Pet screen" width="45%">
+</p>
+
 ## Features
 - **The pets** — choose **Snort**, a pig named after the Snort intrusion-detection system, or **Sudo**, a French bulldog. Both wander the screen, bob, and face where they walk.
 - **Evolution** — 5 stages, from baby to elite, where it earns a crown, visor, and purple aura. Skimmers give 25 XP, trackers 10. Progress saves to NVS.
@@ -20,10 +27,17 @@ transmits, jams, or spams. Think of it as a cute, wearable BLE screening tool.
 - **Clean touch UI** — four tabs: Pet, Detections, Hunt, Settings.
 - **Apple Find My filter** — **Settings > Apple Find My** defaults to **Ignore**, so AirTags and other Apple Find My devices don't feed the pet or appear in Detections or Hunt. Switch to **Track** to hunt a suspected AirTag. The choice is saved across reboots; other trackers and skimmers are unaffected.
 
+## Evolution
+
+Both pets grow through five stages as they eat skimmers and trackers.
+
+<p align="center"><img src="docs/evolution.png" alt="Snort and Sudo across all five evolution stages" width="90%"></p>
+
 ## Repo layout
 - `skimmer_muncher/` — the Arduino sketch (`skimmer_muncher.ino`, `tft_setup.h`, `pet_sprites.h`, `brand_font.h`).
 - `firmware/` — merged binaries for a first installation (`0x0`), app-only binaries for updates (`0x10000`), and `FLASH_WEB.md`.
-- `assets/` — the source pig/Frenchie reference art.
+- `assets/` — the source art for Snort and Sudo.
+- `docs/` — screenshots used in this README.
 - `convert_pets.py` — regenerates `pet_sprites.h` from the art.
 
 ## Flashing (easiest: browser)
