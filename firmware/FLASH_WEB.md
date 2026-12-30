@@ -1,20 +1,45 @@
 # Flash NOMSEC from a browser
 
-These merged firmware images are for the 2.8-inch LCDWIKI **ESP32-32E** display (E32R28T), not the ESP32-S3.
+These firmware images are for the 2.8-inch LCDWIKI **ESP32-32E** display (E32R28T, classic ESP32), not the ESP32-S3. Start with **ILI9341**; use **ST7789** if the screen is garbled, mirrored, or blank.
 
-- `NOMSEC_ESP32-32E_ILI9341_merged.bin`: start with this one.
-- `NOMSEC_ESP32-32E_ST7789_merged.bin`: use this if the board has an ST7789 display.
+## Choose one option
+
+### Update an existing NOMSEC installation and keep progress
+
+Use an app-only binary:
+
+- `NOMSEC_ESP32-32E_ILI9341_app.bin` at offset **0x10000**
+- `NOMSEC_ESP32-32E_ST7789_app.bin` at offset **0x10000**
+
+These write only the application, preserving saved XP, evolution, pet choice, and settings on a board where NOMSEC is already installed with its default partition layout. Do not erase the flash before or during the update. When upgrading from an earlier version, **Apple Find My** defaults to **Ignore**.
+
+### First installation or clean start
+
+Use a merged binary:
+
+- `NOMSEC_ESP32-32E_ILI9341_merged.bin` at offset **0x0**
+- `NOMSEC_ESP32-32E_ST7789_merged.bin` at offset **0x0**
+
+Each merged image contains the bootloader, partition table, OTA data, and application. It also overwrites the settings area, resetting the saved pet choice, XP and evolution progress, and other settings to their defaults.
+
+Flash only one file for the display you have.
 
 ## Steps
 
-1. Use desktop **Google Chrome or Microsoft Edge**, which support Web Serial. Open [Adafruit WebSerial ESPTool](https://adafruit.github.io/Adafruit_WebSerial_ESPTool/) or [Espressif esptool-js](https://espressif.github.io/esptool-js/).
-2. Connect the CYD with a USB data cable. If the board doesn't connect, hold **BOOT**, tap **RESET**, and release **BOOT**. Select the CYD's serial/COM port when the browser asks, usually labeled USB Serial, CP210x, or CH340.
+1. Use desktop **Google Chrome or Microsoft Edge**, which support Web Serial. Open [Adafruit WebSerial ESPTool](https://adafruit.github.io/Adafruit_WebSerial_ESPTool/) or [esptool-js](https://espressif.github.io/esptool-js/).
+2. Connect the board with a USB data cable. If it doesn't connect, hold **BOOT**, tap **RESET**, and release **BOOT**. Select the board's serial/COM port, usually labeled USB Serial, CP210x, or CH340.
 3. Set the baud rate to **921600**. If flashing fails or disconnects, retry at **115200**.
-4. Select the merged `.bin` file and set its offset to **0x0**, then start flashing.
+4. Select one file and set its offset: **0x10000** for an **_app.bin** update, or **0x0** for a **_merged.bin** first installation. Then start flashing.
 5. When flashing finishes, press **RESET** or unplug and reconnect the board.
 
-These web flashers write a `.bin` file at a chosen offset. Each merged image already contains the bootloader, partition table, OTA data, and application, so **0x0** is the only file and offset you need. Do not flash both variants one after the other unless you are switching displays.
+If the screen is **garbled, mirrored, or blank** after flashing an ILI9341 image, flash the corresponding ST7789 image at the same offset. To keep progress when switching displays, use the ST7789 app-only file at **0x10000**.
 
-If the screen is **garbled, mirrored, or blank** after flashing the ILI9341 image, flash the ST7789 image, again at **0x0**.
+## Command-line alternative
 
-Flashing a merged image at 0x0 also overwrites the settings area between its components, which resets the saved pet choice, XP and evolution progress, and other settings to their defaults.
+With esptool 5, update while keeping progress:
+
+    esptool --chip esp32 --port /dev/ttyUSB0 write-flash 0x10000 NOMSEC_ESP32-32E_ILI9341_app.bin
+
+For a first installation:
+
+    esptool --chip esp32 --port /dev/ttyUSB0 write-flash 0x0 NOMSEC_ESP32-32E_ILI9341_merged.bin
