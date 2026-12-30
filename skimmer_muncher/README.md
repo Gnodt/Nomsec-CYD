@@ -122,7 +122,7 @@ Settings also lets you turn the RGB LED on or off, dim the screen, disable the g
 
 ### Bitmap pet sprites
 
-The pig and French bulldog are taken from the supplied reference artwork, with the backgrounds, borders, and dimension badges removed. Only one sprite is stored for each pet: the pig is 142 × 138 pixels and the French bulldog is 100 × 138 pixels. Together they use 66,792 bytes (about 65 KiB) of flash as RGB565 data. A transparent color key lets the background show around them. The firmware animates these images in code with bobbing, eating squash-and-stretch, alert shaking, and sleepy dimming, and draws evolution accessories on top.
+Snort and Sudo are sitting pets wearing name bandanas: Snort has a blue bandana and Sudo has a green one. They are converted from the supplied reference artwork, preserving transparent backgrounds or removing white ones. Only one sprite is stored for each pet: Snort is 104 × 138 pixels and Sudo is 87 × 138 pixels. Together they use 52,716 bytes (about 51 KiB) of flash as RGB565 data. Each sprite has a transparent border around the ears, tail, and feet. The firmware animates these images in code with bobbing, eating squash-and-stretch, alert shaking, and sleepy dimming, and draws evolution accessories on top without covering the bandanas.
 
 The source archive also includes the reference images and conversion script. To regenerate the sprite header, install Pillow and NumPy and run this from the top of the extracted archive:
 
@@ -132,7 +132,7 @@ python3 convert_pets.py assets/pig.png assets/frenchie.png skimmer_muncher/pet_s
 
 To regenerate the branding lettering, run `python3 convert_fonts.py "/path/to/Fredoka-VariableFont_wdth,wght.ttf" skimmer_muncher/brand_font.h`. Fredoka is available from Google Fonts under the SIL Open Font License 1.1.
 
-This conversion script and its facial landmarks are tailored to these two reference images. You do not need Python or the original images to compile the firmware.
+The converter supports artwork with a transparent or white background and checks that the resulting sprites have clear borders. Facial landmarks for accessories are set in the firmware for Snort and Sudo. You do not need Python or the original images to compile the firmware.
 
 ### Apple Find My
 
@@ -154,17 +154,17 @@ Each catch gives **10 XP for a tracker** or **25 XP for a possible skimmer**. Re
 
 | Level | Required XP | Stage | Appearance |
 | --- | --- | --- | --- |
-| 1 | 0 | Baby | Smallest size, blue bow |
+| 1 | 0 | Baby | Smallest size, name bandana |
 | 2 | 50 | Script Kid | Slightly larger, party hat |
 | 3 | 150 | Bit Scout | Larger, beanie and sunglasses |
-| 4 | 300 | Cyber Guard | Headset, cyan visor, collar, and cyan aura |
+| 4 | 300 | Cyber Guard | Headset, cyan visor, and cyan aura |
 | 5 | 500 | Elite | Largest size, crown, purple visor and tint, purple aura, sparkles |
 
 When the pet evolves, it plays a short **EVOLVED!** animation with a flash and colored LED. If a skimmer caused the evolution, the red security alert plays first. The side panel shows the level, stage, and XP toward the next stage. XP values and thresholds are near the top of the firmware file.
 
 ## Petting your pet
 
-On the **Pet** view, tap directly on Snort or Sudo. The pet wiggles and bounces, makes a happy face, and releases floating hearts and sparkles for 1.5 seconds. The status panel shows **Hee hee! <3**, and the LED flashes green briefly. Red skimmer alerts take priority over the green petting flash.
+On the **Pet** view, tap directly on Snort or Sudo. The pet wiggles and bounces with its happy smiling face and releases floating hearts and sparkles for 1.5 seconds. The status panel shows **Hee hee! <3**, and the LED flashes green briefly. Red skimmer alerts take priority over the green petting flash.
 
 Each pet adds 5 happiness, up to 100. Happiness starts at 30 each time the device starts and drops by 1 every 10 seconds, down to 0. It appears as a small heart and percentage beside fullness. Happiness is separate from XP and is not written to flash, which avoids unnecessary flash wear. When the pet is fairly happy, an occasional **<3** appears beside it.
 
@@ -202,7 +202,7 @@ NOMSEC is a hobby tool. Its detection signatures are best-effort and can produce
 
 ## Build verification
 
-The firmware was compiled successfully with arduino-cli for the ESP32 Dev Module using the library versions listed above, with both the ILI9341 and ST7789 display settings. The compiled firmware uses 756,086 bytes (ILI9341) or 756,034 bytes (ST7789) of the default 1,310,720-byte application partition, about 57%. Desktop simulations checked detection, duplicate suppression, navigation, saved pet selection, loss of the Hunt signal, XP persistence, evolution, and petting. The previous NOMSEC ILI9341 build was successfully flashed and run on a physical ESP32-32E board. Subsequent updates, including walking, the Apple Find My filter, pet names, and the new title font, have been checked in the desktop simulation but have not yet been tested on the board.
+The firmware was compiled successfully with arduino-cli for the ESP32 Dev Module using the library versions listed above, with both the ILI9341 and ST7789 display settings. The compiled firmware uses 741,570 bytes (ILI9341) or 741,514 bytes (ST7789) of the default 1,310,720-byte application partition, about 57%. Desktop simulations checked detection, duplicate suppression, navigation, saved pet selection, loss of the Hunt signal, XP persistence, evolution, and petting. The previous NOMSEC ILI9341 build was successfully flashed and run on a physical ESP32-32E board. The subsequent boot-fix build with the Apple Find My filter, pet names, and new title font also ran successfully on a physical ESP32-32E board. The replacement bandana artwork has been checked in the desktop simulation but has not yet been tested on the board.
 
 
 ## Browser flashing

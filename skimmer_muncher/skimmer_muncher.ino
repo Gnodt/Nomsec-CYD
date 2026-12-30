@@ -1126,9 +1126,9 @@ void thickLine(TFT_eSprite &s, int x0, int y0, int x1, int y1, uint16_t color) {
 const PetSkin SKINS[] = {
   // name       bitmap           width            height
   {"Snort",    PIG_SPRITE,      PIG_SPRITE_W,      PIG_SPRITE_H,
-   rgb565(255, 226, 220), 0.48f, 0.00f, 0.29f, 0.67f, 0.35f, 0.54f},
+   rgb565(255, 211, 194), 0.52f, 0.10f, 0.34f, 0.70f, 0.265f, 0.35f},
   {"Sudo",     FRENCHIE_SPRITE, FRENCHIE_SPRITE_W, FRENCHIE_SPRITE_H,
-   rgb565(241, 226, 201), 0.51f, 0.12f, 0.30f, 0.72f, 0.34f, 0.52f},
+   rgb565(252, 227, 186), 0.50f, 0.17f, 0.29f, 0.72f, 0.35f, 0.42f},
 };
 constexpr int SKIN_COUNT = (int)ARRAY_LEN(SKINS);
 
@@ -1367,38 +1367,19 @@ void drawPetAura(uint8_t stage, uint32_t now) {
   }
 }
 
-void drawHappyEyes(const PetSkin &skin) {
-  for (int i = 0; i < 2; ++i) {
-    int x = petX(i == 0 ? skin.eyeL : skin.eyeR);
-    int y = petY(skin.eyeY);
-    uint16_t face = skin.faceColor;
-    if (skinIndex == 1 && i == 1) face = rgb565(224, 177, 124);
-    int rx = petBounds.w / 12;
-    int ry = petBounds.h / 11;
-    canvas.fillEllipse(x, y, rx + 1, ry, face);
-    thickLine(canvas, x - rx + 1, y + 2, x, y - 3, C_DARK);
-    thickLine(canvas, x, y - 3, x + rx - 1, y + 2, C_DARK);
-  }
-}
-
 void drawPetAccessories(const PetSkin &skin, uint8_t stage, uint32_t now) {
   int cx = petX(skin.center);
   int top = petY(skin.headTop);
-  int hw = petBounds.w / 5;
-  if (hw < 16) hw = 16;
+  // Fit hats between the inner edges of the ears.
+  int hw = petBounds.w / 7;
+  if (hw < 9) hw = 9;
 
+  // The new artwork already shows happy closed eyes, which remain visible
+  // during petting when the eyewear is lifted.
   bool happy = pettingActive && mood != MOOD_ALERT;
-  if (happy) drawHappyEyes(skin);
 
-  if (stage == 0) {
-    // Baby: a tiny pacifier is unnecessary; add a small neck bow instead.
-    int y = petY(0.66f);
-    uint16_t bow = rgb565(77, 157, 224);
-    canvas.fillTriangle(cx, y, cx - 12, y - 6, cx - 12, y + 6, bow);
-    canvas.fillTriangle(cx, y, cx + 12, y - 6, cx + 12, y + 6, bow);
-    canvas.fillCircle(cx, y, 3, TFT_WHITE);
-    return;
-  }
+  // Baby wears only the name bandana that is part of the artwork.
+  if (stage == 0) return;
 
   if (stage == 1) {
     // Little party/scout hat.
@@ -1416,10 +1397,10 @@ void drawPetAccessories(const PetSkin &skin, uint8_t stage, uint32_t now) {
   } else if (stage == 3) {
     // Cyber headset.
     uint16_t band = rgb565(44, 45, 83);
-    int left = petX(skinIndex == 0 ? 0.12f : 0.13f);
-    int right = petX(skinIndex == 0 ? 0.84f : 0.86f);
+    int left = petX(skinIndex == 0 ? 0.17f : 0.12f);
+    int right = petX(skinIndex == 0 ? 0.87f : 0.88f);
     if (left > right) { int swap = left; left = right; right = swap; }
-    int ey = petY(0.36f);
+    int ey = petY(skin.eyeY + 0.04f);
     thickLine(canvas, left, ey, left + 5, top + 10, band);
     thickLine(canvas, right, ey, right - 5, top + 10, band);
     thickLine(canvas, left + 5, top + 10, right - 5, top + 10, band);
@@ -1474,17 +1455,8 @@ void drawPetAccessories(const PetSkin &skin, uint8_t stage, uint32_t now) {
     }
   }
 
-  if (stage >= 3) {
-    // Collar with a shield / cyber badge.
-    int y = petY(skinIndex == 0 ? 0.67f : 0.65f);
-    uint16_t collar = stage == 4 ? rgb565(112, 57, 177) : rgb565(35, 111, 151);
-    int cw = petBounds.w / 4;
-    canvas.fillRoundRect(cx - cw, y - 3, cw * 2, 8, 3, collar);
-    canvas.fillRoundRect(cx - 7, y - 1, 14, 14, 3, TFT_GOLD);
-    canvas.fillRect(cx - 4, y + 2, 8, 8, C_DARK);
-    canvas.fillRect(cx - 1, y + 3, 2, 4, TFT_GREEN);
-    canvas.fillRect(cx - 1, y + 8, 2, 1, TFT_GREEN);
-  }
+  // Keep the pets' name bandanas unobstructed at every evolution stage.
+
 }
 
 void drawBitmapPet(uint32_t now) {
