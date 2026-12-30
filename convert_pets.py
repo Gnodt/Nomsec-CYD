@@ -2,7 +2,7 @@
 """Convert Snort and Sudo reference images into TFT_eSPI RGB565 sprites.
 
 Usage:
-  python3 convert_pets.py pig.png frenchie.png skimmer_muncher/pet_sprites.h [preview.png]
+  python3 convert_pets.py pig.png frenchie.png nomsec/pet_sprites.h [preview.png]
 
 Existing transparency is preserved. Images with an opaque white background
 have that background removed by a flood fill from the edges.

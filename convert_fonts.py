@@ -2,7 +2,7 @@
 """Generate antialiased NOMSEC branding from the OFL-licensed Fredoka font.
 
 Usage:
-  python3 convert_fonts.py /path/to/Fredoka-VariableFont_wdth,wght.ttf skimmer_muncher/brand_font.h
+  python3 convert_fonts.py /path/to/Fredoka-VariableFont_wdth,wght.ttf nomsec/brand_font.h
 
 Requires Pillow.
 """

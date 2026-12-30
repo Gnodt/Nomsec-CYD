@@ -5,10 +5,12 @@
 - Project: SquachWatch-CYD — https://github.com/skizzophrenic/SquachWatch-CYD
 - Copyright (C) the SquachWatch-CYD authors (skizzophrenic)
 - Source revision: 0f626b1c12a4dfffd6fa21ebaa8ea90b2a7663bd
-- Upstream files: src/signatures.cpp, src/detection.cpp, src/remote_id.cpp, and docs/DETECTIONS.md
+- Upstream files: src/signatures.cpp, src/detection.cpp, src/remote_id.cpp, docs/DETECTIONS.md, src/say_hi.cpp, and include/say_hi.h
 - License: GNU General Public License, version 3 (GPL-3.0)
 
-NOMSEC adapted selected detection signatures and the definitions of the Flock, Axon, Meta, Raven, drone, and hacker categories from SquachWatch-CYD on December 30, 2026. The signatures were reduced to omit many low-confidence shared prefixes. The resulting detection, Wi-Fi, and user-interface code is included in skimmer_muncher/extra_detection.h and skimmer_muncher/skimmer_muncher.ino.
+NOMSEC adapted selected detection signatures and the definitions of the Flock, Axon, Meta, Raven, drone, and hacker categories from SquachWatch-CYD on December 30, 2026. The signatures were reduced to omit many low-confidence shared prefixes. The resulting detection, Wi-Fi, and user-interface code is included in nomsec/extra_detection.h and nomsec/nomsec.ino.
+
+The optional friendly Pwnagotchi greeting in nomsec/pwn_greeting.h was adapted from src/say_hi.cpp and include/say_hi.h on December 30, 2026.
 
 The upstream project credits flock-you (NitekryDPaul), DeFlock, OpenDroneID, IEEE and Bluetooth SIG registries, and other sources listed in its detection documentation.
 
