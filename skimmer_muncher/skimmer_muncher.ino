@@ -1723,7 +1723,7 @@ void drawBrandMask(Canvas &c, const BrandMask &m, int x, int y,
                     row * 256 / (m.h > 1 ? m.h - 1 : 1));
     for (int col = 0; col < m.w; ++col) {
       int i = row * m.w + col;
-      uint8_t packed = m.data[i / 2];
+      uint8_t packed = pgm_read_byte(&m.data[i / 2]);
       int alpha = (i & 1) ? (packed & 15) : (packed >> 4);
       if (alpha)
         c.drawPixel(x + col, y + row,
@@ -1736,6 +1736,37 @@ template <typename Canvas>
 void drawBrandTitle(Canvas &c, int x, int y, uint16_t background) {
   drawBrandMask(c, BRAND_TITLE, x + 1, y + 2, rgb565(177, 104, 235), background);
   drawBrandMask(c, BRAND_TITLE, x, y, TFT_WHITE, background, true);
+}
+
+// Compose the boot splash in small temporary RAM sprites, then send each
+// image to the display in one transfer. Free the memory before starting BLE.
+void drawBootSplash() {
+  {
+    TFT_eSprite title(&tft);
+    title.setColorDepth(16);
+    if (title.createSprite(BRAND_TITLE.w + 1, BRAND_TITLE.h + 2)) {
+      title.fillSprite(C_BG);
+      drawBrandTitle(title, 0, 0, C_BG);
+      title.pushSprite(160 - BRAND_TITLE.w / 2, 93);
+    } else {
+      text(tft, "NOMSEC", 160, 103, 4, TFT_WHITE, MC_DATUM);
+    }
+    title.deleteSprite();
+  }
+  {
+    TFT_eSprite tag(&tft);
+    tag.setColorDepth(16);
+    const uint16_t color = rgb565(232, 226, 255);
+    if (tag.createSprite(BRAND_SPLASH_TAG.w, BRAND_SPLASH_TAG.h)) {
+      tag.fillSprite(C_BG);
+      drawBrandMask(tag, BRAND_SPLASH_TAG, 0, 0, color, C_BG);
+      tag.pushSprite(160 - BRAND_SPLASH_TAG.w / 2, 124);
+    } else {
+      text(tft, "snack-powered BLE sniffer", 160, 130, 2, color, MC_DATUM);
+    }
+    tag.deleteSprite();
+  }
+  text(tft, "Starting Bluetooth listener...", 160, 155, 2, C_MUTED, MC_DATUM);
 }
 
 // Header and tab bar are composed in the same sprite and then pushed.
@@ -2514,12 +2545,9 @@ void setup() {
   #endif
 #endif
   pinMode(PIN_BACKLIGHT, OUTPUT);
-  applyBacklight();
+  digitalWrite(PIN_BACKLIGHT, HIGH);  // Turn the backlight fully on before drawing.
   tft.fillScreen(C_BG);
-  drawBrandTitle(tft, 160 - BRAND_TITLE.w / 2, 93, C_BG);
-  drawBrandMask(tft, BRAND_SPLASH_TAG, 160 - BRAND_SPLASH_TAG.w / 2, 124,
-                rgb565(232, 226, 255), C_BG);
-  text(tft, "Starting Bluetooth listener...", 160, 155, 2, C_MUTED, MC_DATUM);
+  drawBootSplash();
 
   touchSPI.begin(PIN_TOUCH_SCK, PIN_TOUCH_MISO, PIN_TOUCH_MOSI, PIN_TOUCH_CS);
   touch.begin(touchSPI);
@@ -2551,6 +2579,7 @@ void setup() {
   lastHungerTick = now;
   lastHappinessTick = now;
   moodSince = now;
+  applyBacklight();  // Apply the saved dimming preference after startup.
   tft.fillScreen(C_BG);
   forceRedraw = true;
 

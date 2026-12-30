@@ -202,7 +202,7 @@ NOMSEC is a hobby tool. Its detection signatures are best-effort and can produce
 
 ## Build verification
 
-The firmware was compiled successfully with arduino-cli for the ESP32 Dev Module using the library versions listed above, with both the ILI9341 and ST7789 display settings. The compiled firmware uses 755,914 bytes (ILI9341) or 755,862 bytes (ST7789) of the default 1,310,720-byte application partition, about 57%. Desktop simulations checked detection, duplicate suppression, navigation, saved pet selection, loss of the Hunt signal, XP persistence, evolution, and petting. The previous NOMSEC ILI9341 build was successfully flashed and run on a physical ESP32-32E board. Subsequent updates, including walking, the Apple Find My filter, pet names, and the new title font, have been checked in the desktop simulation but have not yet been tested on the board.
+The firmware was compiled successfully with arduino-cli for the ESP32 Dev Module using the library versions listed above, with both the ILI9341 and ST7789 display settings. The compiled firmware uses 756,086 bytes (ILI9341) or 756,034 bytes (ST7789) of the default 1,310,720-byte application partition, about 57%. Desktop simulations checked detection, duplicate suppression, navigation, saved pet selection, loss of the Hunt signal, XP persistence, evolution, and petting. The previous NOMSEC ILI9341 build was successfully flashed and run on a physical ESP32-32E board. Subsequent updates, including walking, the Apple Find My filter, pet names, and the new title font, have been checked in the desktop simulation but have not yet been tested on the board.
 
 
 ## Browser flashing
