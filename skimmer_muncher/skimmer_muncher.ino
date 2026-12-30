@@ -70,6 +70,7 @@
 #include <string.h>
 #include "tft_setup.h"
 #include "pet_sprites.h"
+#include "brand_font.h"
 
 #ifndef SM_DISPLAY_CONFIG
 #error "Missing skimmer_muncher/tft_setup.h display configuration"
@@ -414,6 +415,7 @@ bool confirmClear = false;
 bool ledEnabled = true;
 bool screenDim = false;
 volatile bool genericHints = ENABLE_GENERIC_FFF0;
+volatile bool trackAppleFindMy = false;  // Apple Find My devices are ignored by default.
 
 PetProgress progress = {1, 0, 0, 1, 0, {0, 0}};
 PetRect petBounds = {0, 0, 0, 0};
@@ -531,6 +533,14 @@ void parseName(const uint8_t *p, size_t len, AdvScan &out) {
 Detection makeDetection(Kind kind, const char *label, bool weak = false) {
   Detection d = {kind, label, weak};
   return d;
+}
+
+bool isAppleFindMy(const Detection &d) {
+  return d.kind == KIND_TRACKER && d.label && strncmp(d.label, "Apple ", 6) == 0;
+}
+
+bool ignoredDetection(const Detection &d) {
+  return !trackAppleFindMy && isAppleFindMy(d);
 }
 
 Detection matchApple(const uint8_t *data, size_t len) {
@@ -727,7 +737,7 @@ class ScanCallbacks : public NimBLEScanCallbacks {
 
     // A hunted device is followed by MAC even if this particular packet does
     // not repeat the signature that originally identified it.
-    if (e.det.kind != KIND_NONE || isTarget) {
+    if (!ignoredDetection(e.det) && (e.det.kind != KIND_NONE || isTarget)) {
       // Never block the Bluetooth task; drop this sample if the queue is full.
       xQueueSend(bleQueue, &e, 0);
     }
@@ -849,6 +859,7 @@ void updatePet(uint32_t now) {
 void awardCatchXP(const Catch &c);
 
 void addCatch(const BleEvent &e, uint32_t now) {
+  if (ignoredDetection(e.det)) return;
   Catch c = {};
   c.used = true;
   c.mac = e.mac;
@@ -900,7 +911,14 @@ void updateHuntSignal(const BleEvent &e) {
 
 void processEvent(const BleEvent &e) {
   uint32_t now = millis();
-  if (isIgnored(e.mac)) return;
+  if (isIgnored(e.mac) || ignoredDetection(e.det)) return;
+
+  // A previously identified Apple device may also send unlabelled packets.
+  KnownDevice *previous = findKnown(e.mac);
+  if (previous && ignoredDetection(previous->det)) {
+    if (e.det.kind == KIND_NONE || e.det.weak) return;
+    memset(previous, 0, sizeof(*previous));
+  }
 
   // Hunt updates happen for every packet, independently of the eat cooldown.
   updateHuntSignal(e);
@@ -968,6 +986,7 @@ void updateHunt(uint32_t now) {
 }
 
 void startHunt(const Catch &c) {
+  if (ignoredDetection(c.det)) return;
   memset(&hunt, 0, sizeof(hunt));
   hunt.target = c;
   KnownDevice *k = findKnown(c.mac);
@@ -1106,9 +1125,9 @@ void thickLine(TFT_eSprite &s, int x0, int y0, int x1, int y1, uint16_t color) {
 // Normalized facial landmarks are specific to each reference image.
 const PetSkin SKINS[] = {
   // name       bitmap           width            height
-  {"Pig",      PIG_SPRITE,      PIG_SPRITE_W,      PIG_SPRITE_H,
+  {"Snort",    PIG_SPRITE,      PIG_SPRITE_W,      PIG_SPRITE_H,
    rgb565(255, 226, 220), 0.48f, 0.00f, 0.29f, 0.67f, 0.35f, 0.54f},
-  {"Frenchie", FRENCHIE_SPRITE, FRENCHIE_SPRITE_W, FRENCHIE_SPRITE_H,
+  {"Sudo",     FRENCHIE_SPRITE, FRENCHIE_SPRITE_W, FRENCHIE_SPRITE_H,
    rgb565(241, 226, 201), 0.51f, 0.12f, 0.30f, 0.72f, 0.34f, 0.52f},
 };
 constexpr int SKIN_COUNT = (int)ARRAY_LEN(SKINS);
@@ -1635,6 +1654,7 @@ void loadSkin() {
     ledEnabled = prefs.getUChar("led", 1) != 0;
     genericHints = prefs.getUChar("fff0", ENABLE_GENERIC_FFF0 ? 1 : 0) != 0;
     screenDim = prefs.getUChar("dim", 0) != 0;
+    trackAppleFindMy = prefs.getUChar("apple", 0) == 1;
     loadProgress();
   }
 }
@@ -1692,26 +1712,62 @@ void uiButton(int x, int y, int w, int h, const char *caption,
        enabled ? TFT_WHITE : rgb565(125, 130, 150), MC_DATUM, w - 8);
 }
 
+// Draw fixed branding text from pre-rendered, antialiased font masks.
+template <typename Canvas>
+void drawBrandMask(Canvas &c, const BrandMask &m, int x, int y,
+                   uint16_t color, uint16_t background, bool gradient = false) {
+  for (int row = 0; row < m.h; ++row) {
+    uint16_t fg = color;
+    if (gradient)
+      fg = blend565(rgb565(255, 250, 255), rgb565(133, 245, 220),
+                    row * 256 / (m.h > 1 ? m.h - 1 : 1));
+    for (int col = 0; col < m.w; ++col) {
+      int i = row * m.w + col;
+      uint8_t packed = m.data[i / 2];
+      int alpha = (i & 1) ? (packed & 15) : (packed >> 4);
+      if (alpha)
+        c.drawPixel(x + col, y + row,
+                    alpha == 15 ? fg : blend565(background, fg, alpha * 256 / 15));
+    }
+  }
+}
+
+template <typename Canvas>
+void drawBrandTitle(Canvas &c, int x, int y, uint16_t background) {
+  drawBrandMask(c, BRAND_TITLE, x + 1, y + 2, rgb565(177, 104, 235), background);
+  drawBrandMask(c, BRAND_TITLE, x, y, TFT_WHITE, background, true);
+}
+
 // Header and tab bar are composed in the same sprite and then pushed.
 void drawHeader() {
   canvas.fillSprite(C_BG);
-  canvas.fillRect(0, 0, SCREEN_W, HEADER_H, rgb565(48, 36, 100));
+  const uint16_t headerBg = rgb565(48, 36, 100);
+  canvas.fillRect(0, 0, SCREEN_W, HEADER_H, headerBg);
   if (view == VIEW_PET) {
-    text(canvas, "NOMSEC", 8, HEADER_H / 2, 4, TFT_WHITE, ML_DATUM, 112);
+    drawBrandTitle(canvas, 8, (HEADER_H - BRAND_TITLE.h) / 2 - 1, headerBg);
     char b[24];
     snprintf(b, sizeof(b), "Fed %lu", (unsigned long)score);
     if (canvas.textWidth(b, 2) > 80)
       snprintf(b, sizeof(b), "Fed 999999+");
     text(canvas, b, 313, HEADER_H / 2, 2, TFT_YELLOW, MR_DATUM, 84);
-    // Small home-screen tagline, placed after the title and before the score.
-    int tagX = 8 + canvas.textWidth("NOMSEC", 4) + 9;
-    int tagMax = 313 - canvas.textWidth(b, 2) - 6 - tagX;
-    text(canvas, "snack-powered", tagX, 2, 2, rgb565(225, 218, 255), TL_DATUM, tagMax);
-    text(canvas, "BLE sniffer", tagX, 18, 2, rgb565(225, 218, 255), TL_DATUM, tagMax);
+
+    int tagX = 8 + BRAND_TITLE.w + 9;
+    int available = 313 - canvas.textWidth(b, 2) - 6 - tagX;
+    const uint16_t tagColor = rgb565(232, 226, 255);
+    if (BRAND_TAG1.w <= available && BRAND_TAG2.w <= available) {
+      canvas.drawFastVLine(tagX - 5, 7, HEADER_H - 14, rgb565(112, 91, 164));
+      drawBrandMask(canvas, BRAND_TAG1, tagX, 5, tagColor, headerBg);
+      drawBrandMask(canvas, BRAND_TAG2, tagX, 21, tagColor, headerBg);
+    } else {
+      // Extremely large scores leave less room; keep the score readable.
+      text(canvas, "snack-powered", tagX, 2, 2, tagColor, TL_DATUM, available);
+      text(canvas, "BLE sniffer", tagX, 18, 2, tagColor, TL_DATUM, available);
+    }
   } else {
     canvas.fillRoundRect(3, 3, 73, HEADER_H - 6, 5, rgb565(82, 66, 145));
     text(canvas, "< Back", 39, HEADER_H / 2, 2, TFT_WHITE, MC_DATUM, 69);
-    text(canvas, "NOMSEC", 198, HEADER_H / 2, 4, TFT_WHITE, MC_DATUM, 236);
+    drawBrandTitle(canvas, 198 - BRAND_TITLE.w / 2,
+                   (HEADER_H - BRAND_TITLE.h) / 2 - 1, headerBg);
   }
   canvas.pushSprite(0, 0, 0, 0, SCREEN_W, HEADER_H);
 }
@@ -2047,19 +2103,21 @@ void renderSettings() {
     return;
   }
 
-  text(canvas, "Choose your pet", 10, 3, 2, C_MUTED);
   for (int i = 0; i < SKIN_COUNT; ++i) {
     char b[40];
-    snprintf(b, sizeof(b), "%s%s", skinIndex == i ? "* " : "",
-             i == 0 ? "Pig" : "Frenchie");
-    uiButton(5 + i * 158, 23, 152, 43, b, skinIndex == i);
+    snprintf(b, sizeof(b), "%s%s", skinIndex == i ? "* " : "", SKINS[i].name);
+    uiButton(5 + i * 158, 2, 152, 36, b, skinIndex == i);
   }
 
-  uiButton(5, 70, 152, 42, ledEnabled ? "LED: On" : "LED: Off");
-  uiButton(163, 70, 152, 42, genericHints ? "FFF0 hints: On" : "FFF0 hints: Off");
+  uiButton(5, 42, 152, 36, ledEnabled ? "LED: On" : "LED: Off");
+  uiButton(163, 42, 152, 36, genericHints ? "FFF0 hints: On" : "FFF0 hints: Off");
 
-  uiButton(5, 116, 152, 42, screenDim ? "Screen: Dim" : "Screen: Bright");
-  uiButton(163, 116, 152, 42, "Clear detections");
+  uiButton(5, 82, 152, 36, screenDim ? "Screen: Dim" : "Screen: Bright");
+  uiButton(163, 82, 152, 36, "Clear detections");
+
+  uiButton(5, 122, 310, 36,
+           trackAppleFindMy ? "Apple Find My: Track" : "Apple Find My: Ignore",
+           trackAppleFindMy);
 }
 
 void render(uint32_t now) {
@@ -2157,7 +2215,44 @@ void goBack() {
   }
 }
 
+void setAppleTracking(bool track) {
+  trackAppleFindMy = track;
+  saveSetting("apple", track ? 1 : 0);
+
+  if (!track) {
+    // Remove previously recorded Apple devices without changing earned XP,
+    // fullness, or score. logView is reused temporarily to preserve ring order.
+    int kept = 0;
+    for (int i = bellyCount - 1; i >= 0; --i) {
+      int idx = (bellyHead - 1 - i + MAX_BELLY_LOG * 2) % MAX_BELLY_LOG;
+      const Catch &c = belly[idx];
+      if (!isAppleFindMy(c.det)) logView[kept++] = c;
+    }
+    for (int i = 0; i < kept; ++i) belly[i] = logView[i];
+    for (int i = kept; i < MAX_BELLY_LOG; ++i) memset(&belly[i], 0, sizeof(belly[i]));
+    bellyCount = kept;
+    bellyHead = kept % MAX_BELLY_LOG;
+
+    for (size_t i = 0; i < ARRAY_LEN(known); ++i) {
+      if (known[i].used && isAppleFindMy(known[i].det))
+        memset(&known[i], 0, sizeof(known[i]));
+    }
+    if (isAppleFindMy(lastCatch.det)) memset(&lastCatch, 0, sizeof(lastCatch));
+    if (isAppleFindMy(lastHuntTarget.det)) memset(&lastHuntTarget, 0, sizeof(lastHuntTarget));
+    if (isAppleFindMy(hunt.target.det)) {
+      stopHunt();
+      portENTER_CRITICAL(&bleMux);
+      memset(&huntTarget, 0, sizeof(huntTarget));
+      portEXIT_CRITICAL(&bleMux);
+      memset(&hunt, 0, sizeof(hunt));
+    }
+    snapshotLog();
+  }
+  forceRedraw = true;
+}
+
 void selectHunt(const Catch &c) {
+  if (ignoredDetection(c.det)) return;
   Catch selected = c;  // Copy before changing any stored state.
   lastHuntTarget = selected;
   if (view == VIEW_HUNT) {
@@ -2309,9 +2404,9 @@ void handleTap(int x, int y) {
       return;
     }
 
-    if (cy >= 21 && cy < 68) {
+    if (cy < 40) {
       setSkin(x < 160 ? 0 : 1);
-    } else if (cy >= 68 && cy < 114) {
+    } else if (cy < 80) {
       if (x < 160) {
         ledEnabled = !ledEnabled;
         saveSetting("led", ledEnabled ? 1 : 0);
@@ -2320,7 +2415,7 @@ void handleTap(int x, int y) {
         genericHints = !genericHints;
         saveSetting("fff0", genericHints ? 1 : 0);
       }
-    } else if (cy >= 114 && cy < CONTENT_H) {
+    } else if (cy < 120) {
       if (x < 160) {
         screenDim = !screenDim;
         saveSetting("dim", screenDim ? 1 : 0);
@@ -2328,6 +2423,8 @@ void handleTap(int x, int y) {
       } else {
         confirmClear = true;
       }
+    } else if (cy < CONTENT_H) {
+      setAppleTracking(!trackAppleFindMy);
     }
     forceRedraw = true;
   }
@@ -2419,8 +2516,9 @@ void setup() {
   pinMode(PIN_BACKLIGHT, OUTPUT);
   applyBacklight();
   tft.fillScreen(C_BG);
-  text(tft, "NOMSEC", 160, 103, 4, TFT_WHITE, MC_DATUM);
-  text(tft, "snack-powered BLE sniffer", 160, 130, 2, TFT_WHITE, MC_DATUM);
+  drawBrandTitle(tft, 160 - BRAND_TITLE.w / 2, 93, C_BG);
+  drawBrandMask(tft, BRAND_SPLASH_TAG, 160 - BRAND_SPLASH_TAG.w / 2, 124,
+                rgb565(232, 226, 255), C_BG);
   text(tft, "Starting Bluetooth listener...", 160, 155, 2, C_MUTED, MC_DATUM);
 
   touchSPI.begin(PIN_TOUCH_SCK, PIN_TOUCH_MISO, PIN_TOUCH_MOSI, PIN_TOUCH_CS);

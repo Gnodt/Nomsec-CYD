@@ -10,9 +10,10 @@ A Tamagotchi-style virtual pet for the 2.8-inch LCDWIKI ESP32-32E display (E32R2
 
 - `skimmer_muncher.ino`: the firmware. Settings are grouped at the top.
 - `tft_setup.h`: the display-driver toggle and display pin configuration.
-- `pet_sprites.h`: RGB565 bitmap sprites for the pig and French bulldog.
+- `pet_sprites.h`: RGB565 bitmap sprites for Snort (the pig) and Sudo (the French bulldog).
+- `brand_font.h`: antialiased Fredoka lettering for the NOMSEC title and tagline.
 
-Keep the firmware and both header files together in a folder named `skimmer_muncher`. The folder retains its original name because Arduino requires the folder and the `.ino` file to have the same name.
+Keep the firmware and all three header files together in a folder named `skimmer_muncher`. The folder retains its original name because Arduino requires the folder and the `.ino` file to have the same name.
 
 ## Install the libraries
 
@@ -68,7 +69,7 @@ If you are using a different TFT_eSPI setup and want to configure the library it
 
 ## Flash with Arduino IDE
 
-1. Open `skimmer_muncher/skimmer_muncher.ino`. Confirm that the **tft_setup.h** and **pet_sprites.h** tabs appear.
+1. Open `skimmer_muncher/skimmer_muncher.ino`. Confirm that the **tft_setup.h**, **pet_sprites.h**, and **brand_font.h** tabs appear.
 2. Connect the CYD with a USB data cable.
 3. In **Tools**, select:
    - **Board:** ESP32 Dev Module
@@ -115,7 +116,7 @@ Each MAC address is counted at most once every 60 seconds, while the detection l
 
 ### Pet skins and settings
 
-In **Settings**, tap **Pig** or **Frenchie**. Both pets use the same game behavior and have their own animations for idle, eating, alert, hungry, bored, and sleepy states. The choice is saved in NVS and survives a reboot.
+In **Settings**, tap **Snort**, the pig named after the Snort intrusion-detection system, or **Sudo**, the French bulldog. The selected name is shown on the Pet screen. Both pets use the same game behavior and have their own animations for idle, eating, alert, hungry, bored, and sleepy states. The choice is saved in NVS and survives a reboot.
 
 Settings also lets you turn the RGB LED on or off, dim the screen, disable the generic **FFF0** detection hints, and clear detections. Clearing asks for confirmation. Score and detection history are kept only until power-off.
 
@@ -129,7 +130,17 @@ The source archive also includes the reference images and conversion script. To 
 python3 convert_pets.py assets/pig.png assets/frenchie.png skimmer_muncher/pet_sprites.h
 ```
 
+To regenerate the branding lettering, run `python3 convert_fonts.py "/path/to/Fredoka-VariableFont_wdth,wght.ttf" skimmer_muncher/brand_font.h`. Fredoka is available from Google Fonts under the SIL Open Font License 1.1.
+
 This conversion script and its facial landmarks are tailored to these two reference images. You do not need Python or the original images to compile the firmware.
+
+### Apple Find My
+
+**Settings > Apple Find My** defaults to **Ignore**. Apple Find My / offline-finding devices, including AirTags and iPhones or AirPods sending those advertisements, then give no food and no XP, trigger no eating animation, and are not added to Detections or Hunt. Ignored advertisements still count toward the general **BLE nearby** total, which counts all nearby BLE devices.
+
+Tap the setting to change it to **Track** if you want to hunt a suspected AirTag following you. Track restores the previous behavior: the pet eats these devices and you can select them for hunting. Switching back to Ignore immediately removes Apple Find My entries from the detection list and stops an active hunt for one, without removing XP already earned. The setting is saved in NVS and survives reboots.
+
+Tile, Samsung SmartTag, Chipolo, Google Find My Device, and skimmer detection are unaffected by this setting. Google Find My is separate from Apple Find My.
 
 ## Walking and wandering
 
@@ -153,7 +164,7 @@ When the pet evolves, it plays a short **EVOLVED!** animation with a flash and c
 
 ## Petting your pet
 
-On the **Pet** view, tap directly on the pig or French bulldog. The pet wiggles and bounces, makes a happy face, and releases floating hearts and sparkles for 1.5 seconds. The status panel shows **Hee hee! <3**, and the LED flashes green briefly. Red skimmer alerts take priority over the green petting flash.
+On the **Pet** view, tap directly on Snort or Sudo. The pet wiggles and bounces, makes a happy face, and releases floating hearts and sparkles for 1.5 seconds. The status panel shows **Hee hee! <3**, and the LED flashes green briefly. Red skimmer alerts take priority over the green petting flash.
 
 Each pet adds 5 happiness, up to 100. Happiness starts at 30 each time the device starts and drops by 1 every 10 seconds, down to 0. It appears as a small heart and percentage beside fullness. Happiness is separate from XP and is not written to flash, which avoids unnecessary flash wear. When the pet is fairly happy, an occasional **<3** appears beside it.
 
@@ -177,7 +188,7 @@ Power the CYD from a USB power bank or the vehicle and let it listen for about 1
 ## Detection notes and customization
 
 - Edit the signature arrays near the top of `skimmer_muncher.ino` to add or remove patterns. Timer settings are in the same configuration section.
-- Apple's general nearby-device advertisements are ignored unless they contain the Find My pattern. Samsung's manufacturer identifier alone is also ignored; SmartTags are identified by service `0xFD5A`.
+- Apple Find My devices are ignored by default; see **Apple Find My** above. Other general Apple nearby-device advertisements are not detected as trackers. Samsung's manufacturer identifier alone is also ignored; SmartTags are identified by service `0xFD5A`.
 - Ordinary Eddystone beacons using `0xFEAA` are ignored unless their frame type indicates Google Find My Device.
 - The generic `0xFFF0` service is used by many harmless Bluetooth gadgets. If you get too many "Possible" skimmer alerts, turn off **FFF0 hints** in Settings.
 - Some devices put their name only in a scan response. To request those names, set `ACTIVE_SCAN = true` and re-upload. This finds more named devices but **transmits Bluetooth scan requests**, so it is no longer strictly transmit-free.
@@ -191,9 +202,9 @@ NOMSEC is a hobby tool. Its detection signatures are best-effort and can produce
 
 ## Build verification
 
-The firmware was compiled successfully with arduino-cli for the ESP32 Dev Module using the library versions listed above, with both the ILI9341 and ST7789 display settings. The compiled firmware uses 751,470 bytes (ILI9341) or 751,418 bytes (ST7789) of the default 1,310,720-byte application partition, about 57%. Desktop simulations checked detection, duplicate suppression, navigation, saved pet selection, loss of the Hunt signal, XP persistence, evolution, and petting. The previous NOMSEC ILI9341 build was successfully flashed and run on a physical ESP32-32E board. The walking update has been checked in the desktop simulation but has not yet been tested on the board.
+The firmware was compiled successfully with arduino-cli for the ESP32 Dev Module using the library versions listed above, with both the ILI9341 and ST7789 display settings. The compiled firmware uses 755,914 bytes (ILI9341) or 755,862 bytes (ST7789) of the default 1,310,720-byte application partition, about 57%. Desktop simulations checked detection, duplicate suppression, navigation, saved pet selection, loss of the Hunt signal, XP persistence, evolution, and petting. The previous NOMSEC ILI9341 build was successfully flashed and run on a physical ESP32-32E board. Subsequent updates, including walking, the Apple Find My filter, pet names, and the new title font, have been checked in the desktop simulation but have not yet been tested on the board.
 
 
 ## Browser flashing
 
-Ready-to-flash merged binaries for both displays are in the `bin/` folder. See [bin/FLASH_WEB.md](bin/FLASH_WEB.md).
+Ready-to-flash binaries for both displays are in the `bin/` folder. For an existing installation, flash the matching `_app.bin` at **0x10000** to keep XP and settings. For a first installation, flash the matching `_merged.bin` at **0x0**; this resets saved progress. See [bin/FLASH_WEB.md](bin/FLASH_WEB.md).
