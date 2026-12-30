@@ -2,6 +2,8 @@
 
 These firmware images are for the 2.8-inch LCDWIKI **ESP32-32E** display (E32R28T, classic ESP32), not the ESP32-S3. Start with **ILI9341**; use **ST7789** if the screen is garbled, mirrored, or blank.
 
+**App-only bins (_app.bin) go at 0x10000 ONLY, and only over an existing NOMSEC install. If unsure, flash the merged bin (_merged.bin) at 0x0. Flashing an app-only bin at 0x0 overwrites the bootloader and causes a boot loop.**
+
 ## Choose one option
 
 ### Update an existing NOMSEC installation and keep progress
